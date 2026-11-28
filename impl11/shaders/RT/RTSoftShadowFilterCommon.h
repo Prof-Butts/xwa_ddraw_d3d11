@@ -7,8 +7,8 @@
  * traced from in y. This is the same filter the lighting pass used to run at every pixel
  * (until commit 4462c1a4): a 5x5 Gaussian of the mask, 2 dilation steps
  * apart, where the taps on another surface (a depth more than RTSoftShadowThresholdMult * z
- * away) use the darkest value of the 3x3 texels around instead, so the shadows don't get a
- * lit halo at the edges of objects. At every screen pixel it took about 60 texture reads,
+ * away) use the darkest value of the 3x3 texels around on this texel's surface instead, so
+ * the shadows don't get a lit halo at the edges of objects. At every screen pixel it took about 60 texture reads,
  * and the screen pixels of one mask texel all ran it on almost the same data; here it runs
  * once per texel, and the lighting pass upsamples the result (SoftShadowUpsample()).
  *
@@ -54,22 +54,28 @@ float4 main(PixelShaderInput input) : SV_TARGET
 	const float sizeFactor = (float)RTShadowMaskSizeFactor;
 	const int d = max(1, (int)round(max(2.0, sizeFactor) / sizeFactor));
 
-	// The darkest value around, for the taps on other surfaces
+	// Objects far away should have bigger thresholds too
+	const float threshold = RTSoftShadowThresholdMult * z;
+	// The darkest value around on this texel's surface, for the taps on other surfaces. The
+	// darkest of all the texels around took the shadow of the surface behind (or in front of)
+	// an edge, and the taps replaced by it spread that shadow over this side of the edge.
 	float rtMin = center.x;
 	[unroll]
 	for (int dy = -1; dy <= 1; dy++)
 	{
 		[unroll]
 		for (int dx = -1; dx <= 1; dx++)
-			rtMin = min(rtMin, MASK_LOAD(clamp(px + d * int2(dx, dy), int2(0, 0), maxPx)).x);
+		{
+			const float2 tap = MASK_LOAD(clamp(px + d * int2(dx, dy), int2(0, 0), maxPx));
+			if (abs(z - tap.y) < threshold)
+				rtMin = min(rtMin, tap.x);
+		}
 	}
 
 	// The Gaussian weights, exp(-RTGaussFactor * (i^2 + j^2)), are powers of one value
 	const float g1 = exp(-RTGaussFactor);
 	const float g2 = g1 * g1;
 	const float g4 = g2 * g2;
-	// Objects far away should have bigger thresholds too
-	const float threshold = RTSoftShadowThresholdMult * z;
 	float rtVal = 0;
 	float Gsum = 0;
 	[unroll]

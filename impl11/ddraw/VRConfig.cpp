@@ -270,6 +270,9 @@ float g_fPBRGIEmitterTemporalWeight = 0.9f;
 bool g_bPBRGIFilteredShadows = true;
 // TEMPORARY (Ctrl+Alt+T): the RT shadow mask diagnostics: 0 off, 1 no BVH traversal, 2 the heat map
 int g_iRTDiagMode = 0;
+// TEMPORARY (Ctrl+Alt+P): the soft-shadow filter of the RT mask, for an A/B test of the cost:
+// 0 the dense one (9x9), 1 the old one (5x5 taps 2 texels apart)
+int g_iRTSoftShadowFilterMode = 0;
 // How much the albedo and the metallicity apply to the indirect light (1: physically correct)
 float g_fPBRGIAlbedo = 0.8f, g_fPBRGIMetallicity = 0.0f;
 float g_fPBRGIMipOffset = 3.3f;
@@ -2815,7 +2818,9 @@ bool LoadSSAOParams() {
 				g_RTConstantsBuffer.RTEnableSoftShadows = g_bRTEnableSoftShadows;
 			}
 			if (_stricmp(param, "raytracing_shadow_mask_size_factor") == 0) {
-				g_RTConstantsBuffer.RTShadowMaskSizeFactor = (int)fValue;
+				// At least 2: the soft-shadow filter's taps are 1 texel apart, which at full
+				// resolution (1) is too narrow (RTSoftShadowFilterCommon.h)
+				g_RTConstantsBuffer.RTShadowMaskSizeFactor = max(2, (int)fValue);
 			}
 			if (_stricmp(param, "raytracing_soft_shadow_sharpness") == 0) {
 				// 0.01 --> Soft

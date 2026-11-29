@@ -800,6 +800,20 @@ LRESULT CALLBACK MyWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam
 					DisplayTimedMessage(3, 0, g_iRTDiagMode == 0 ? "RT shadow mask: normal" :
 						(g_iRTDiagMode == 1 ? "RT shadow mask: no traversal" : "RT shadow mask: heat map"));
 				return 0;
+			// TEMPORARY Ctrl+Alt+P: the soft-shadow filter of the RT mask, for an A/B test of the cost
+			// (the profiler's RTSoftShadowFilter event): the dense one, the old one
+			case 'P': {
+				if (!g_bEnableDeveloperMode)
+					return 0;
+				g_iRTSoftShadowFilterMode = (g_iRTSoftShadowFilterMode + 1) % 2;
+				static const char* names[] = {
+					"RT soft shadows: 9x9 dense",
+					"RT soft shadows: old filter (5x5 sparse)",
+				};
+				DisplayTimedMessage(3, 0, names[g_iRTSoftShadowFilterMode]);
+				log_debug("[DBG] [PROF] %s", names[g_iRTSoftShadowFilterMode]);
+				return 0;
+			}
 			// Ctrl+Alt+Y: the frame profiler's mode: off, normal, precise (reports to the debug output
 			// every 5s, see FrameProfiler.h)
 			case 'Y':

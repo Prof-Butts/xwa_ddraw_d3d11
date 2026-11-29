@@ -23,7 +23,9 @@ static uint g_RTTriangleTests = 0;
 cbuffer ConstantBuffer : register(b10) {
 	bool bRTEnabled;
 	bool bRTAllowShadowMapping;
-	bool RTUnused0;
+	// TEMPORARY (Ctrl+Alt+P): the soft-shadow filter, for an A/B test of the cost: 0 the dense
+	// one (9x9, the default), 1 the old one (5x5 taps 2 texels apart)
+	uint RTSoftShadowFilterMode;
 	bool RTGetBestIntersection;
 	// 16 bytes
 	bool  RTEnableSoftShadows;

@@ -176,6 +176,7 @@ extern bool g_bPBRGIEmitterTemporal;
 extern float g_fPBRGIEmitterTemporalWeight;
 extern bool g_bPBRGIFilteredShadows;
 extern int g_iRTDiagMode;
+extern int g_iRTSoftShadowFilterMode;
 extern float g_fPBRGIAlbedo, g_fPBRGIMetallicity;
 extern float g_fPBRGIMipOffset;
 extern float g_fPBRGIEmitterRadius, g_fPBRGIEmitterMaxRadius;

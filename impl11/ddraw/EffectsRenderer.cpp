@@ -6371,6 +6371,7 @@ void EffectsRenderer::MainSceneHook(const SceneCompData* scene)
 		g_RTConstantsBuffer.RTShadowMaskPixelSizeY = g_fCurScreenHeightRcp;
 		g_RTConstantsBuffer.RTSoftShadowThreshold  = g_fRTSoftShadowThresholdMult;
 		g_RTConstantsBuffer.RTGaussFactor          = g_fRTGaussFactor;
+		g_RTConstantsBuffer.RTSoftShadowFilterMode = (uint32_t)g_iRTSoftShadowFilterMode;
 		resources->InitPSRTConstantsBuffer(resources->_RTConstantsBuffer.GetAddressOf(), &g_RTConstantsBuffer);
 	}
 

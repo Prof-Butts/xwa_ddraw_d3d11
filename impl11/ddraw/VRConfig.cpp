@@ -270,9 +270,6 @@ float g_fPBRGIEmitterTemporalWeight = 0.9f;
 bool g_bPBRGIFilteredShadows = true;
 // TEMPORARY (Ctrl+Alt+T): the RT shadow mask diagnostics: 0 off, 1 no BVH traversal, 2 the heat map
 int g_iRTDiagMode = 0;
-// TEMPORARY (Ctrl+Alt+P): the soft-shadow filter of the RT mask, for an A/B test of the cost:
-// 0 the dense one (9x9), 1 the old one (5x5 taps 2 texels apart)
-int g_iRTSoftShadowFilterMode = 0;
 // How much the albedo and the metallicity apply to the indirect light (1: physically correct)
 float g_fPBRGIAlbedo = 0.8f, g_fPBRGIMetallicity = 0.0f;
 float g_fPBRGIMipOffset = 3.3f;

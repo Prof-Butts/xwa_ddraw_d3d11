@@ -511,7 +511,7 @@ typedef struct GITemporalCBufferStruct {
 typedef struct RTConstantsBufferStruct {
 	uint32_t bRTEnable;
 	uint32_t bRTAllowShadowMapping;
-	uint32_t RTSoftShadowFilterMode; // TEMPORARY (Ctrl+Alt+P): 0 the dense filter, 1 the old one
+	uint32_t RTUnused0;
 	uint32_t RTGetBestIntersection;
 	// 16 bytes
 	uint32_t RTEnableSoftShadows;

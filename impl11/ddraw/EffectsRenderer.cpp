@@ -6292,7 +6292,11 @@ void EffectsRenderer::MainSceneHook(const SceneCompData* scene)
 	g_PSCBuffer.Offset      = float2(0, 0);
 	g_PSCBuffer.uvSrc1.x = g_PSCBuffer.uvSrc1.y = 1.0f;
 	if (g_config.OnlyGrayscale)
+	{
 		g_PSCBuffer.special_control.ExclusiveMask = SPECIAL_CONTROL_GRAYSCALE;
+		// The animated textures replace ExclusiveMask (ApplyAnimatedTextures()), not this bit
+		g_PSCBuffer.special_control.bGrayscale = 1;
+	}
 
 	// Initialize the mesh transform for each mesh. During MainSceneHook,
 	// this transform may be modified to apply an animation. See

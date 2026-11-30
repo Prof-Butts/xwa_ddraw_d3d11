@@ -553,7 +553,8 @@ typedef struct {
 	/* Bitfields */
 	uint32_t bBlastMark   : 1;
 	uint32_t bLinearBloom : 1;
-	uint32_t UnusedBits   : 22;
+	uint32_t bGrayscale   : 1; // SPECIAL_CONTROL_GRAYSCALE_BIT: OnlyGrayscale (Ctrl+W), kept when ExclusiveMask changes
+	uint32_t UnusedBits   : 21;
 } special_control_bitfield;
 
 // See PixelShaderTextureCommon.h for an explanation of these settings

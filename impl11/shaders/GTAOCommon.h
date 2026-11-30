@@ -284,6 +284,13 @@ int SampleGeomLevel(float2 offset, int lastLevel)
 
 #ifdef GTAO_GI
 
+// normalize() that returns 0 for a zero vector instead of NaN
+float3 SafeNormalize(float3 v)
+{
+	const float len2 = dot(v, v);
+	return len2 > 1e-20 ? v * rsqrt(len2) : 0.0;
+}
+
 // The indirect light that sample S (at full-resolution pixel samplePx, read at mip level
 // level, see LoadSamplePos()) adds to the pixel at P, in a slice: sliceDir is the slice's
 // direction perpendicular to V, n the angle of the projected normal from V (positive towards
@@ -323,8 +330,11 @@ float3 GatherIndirect(float3 P, float3 S, int2 samplePx, int level, uint viewId,
 		sampleNormal = UnpackGeomNormal(LoadGeomMip(samplePx, level, viewId));
 	else
 		sampleNormal = LoadNormal(samplePx, viewId).xyz;
-	const float3 sampleN = normalize(float3(sampleNormal.x, sampleNormal.y, -sampleNormal.z));
-	const float facing = smoothstep(-0.1, 0.1, dot(sampleN, -normalize(delta)));
+	// Normalized without NaNs: in the normals' mips, opposite normals (the two sides of a thin
+	// panel, a corner) can average to 0, and normalize(0) is NaN, which the temporal filter
+	// would keep and spread. A zero normal faces halfway (facing = 0.5).
+	const float3 sampleN = SafeNormalize(float3(sampleNormal.x, sampleNormal.y, -sampleNormal.z));
+	const float facing = smoothstep(-0.1, 0.1, dot(sampleN, -SafeNormalize(delta)));
 
 	// Its bounce light, from the bounce light's pixel that covers samplePx. When the light has
 	// mips (gtao_light_mips: the emitters'), at the level with the same texel size as the

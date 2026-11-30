@@ -4046,8 +4046,9 @@ static ID3D11ShaderResourceView* RenderGITemporal(DeviceResources* resources, in
 	cb.historyValid = (history.frame == g_iPresentCounter - 1 && g_GIMotionPrev.proj.valid &&
 		g_GIMotionPrev.presentCounter == g_GIMotionCur.presentCounter - 1) ? 1.0f : 0.0f;
 	cb.giScale = (float)scale;
-	// The validation views are the bounce light's
-	cb.debugMode = chain == GI_TEMPORAL_BOUNCE ? (float)g_iPBRGIDebug : 0.0f;
+	// The validation views are the bounce light's (9, the non-finite values, runs it normally)
+	cb.debugMode = (chain == GI_TEMPORAL_BOUNCE && (g_iPBRGIDebug == 7 || g_iPBRGIDebug == 8)) ?
+		(float)g_iPBRGIDebug : 0.0f;
 	cb.fullSize[0] = (float)resources->_backbufferWidth;
 	cb.fullSize[1] = (float)resources->_backbufferHeight;
 	const int giW = (resources->_backbufferWidth + scale - 1) / scale;
@@ -4910,10 +4911,11 @@ void PrimarySurface::DeferredPass()
 			bEmitters ? resources->_emittersSRV.Get() : NULL,
 		};
 		context->PSSetShaderResources(8, 6, coarseSRVs);
-		// The temporal filter's validation views (pbr_gi_debug 7 and 8): the bounce light's
-		// history written this frame
+		// The temporal filter's validation views (pbr_gi_debug 7 and 8) and the non-finite values
+		// (9): the bounce light's history written this frame
 		ID3D11ShaderResourceView* temporalSRV[1] = {
-			(bGI && (g_iPBRGIDebug == 7 || g_iPBRGIDebug == 8)) ? GITemporalLastSRV(resources, GI_TEMPORAL_BOUNCE) : NULL };
+			(bGI && (g_iPBRGIDebug == 7 || g_iPBRGIDebug == 8 || g_iPBRGIDebug == 9)) ?
+				GITemporalLastSRV(resources, GI_TEMPORAL_BOUNCE) : NULL };
 		context->PSSetShaderResources(25, 1, temporalSRV);
 
 		if (g_bRTEnabled)

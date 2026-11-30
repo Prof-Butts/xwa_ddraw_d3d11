@@ -555,6 +555,13 @@ float3 GTAODiffuseAO(float ao, float3 albedo)
 	return lerp(ao, GTAOMultiBounce(ao, albedo), gtao_multibounce);
 }
 
+// True if any component is NaN or infinite. fxc assumes there are no NaNs and removes isnan()
+// (warning X3577), so this tests the exponent's bits.
+bool IsNonFinite(float4 v)
+{
+	return any((asuint(v) & 0x7F800000u) == 0x7F800000u);
+}
+
 // The ray-traced shadow of all the lights at a point P with the smooth normal N, the same as
 // the RT shadow mask (RTShadowMaskPSCommon.h), for raytracing_enable_soft_shadows = 0.
 float TraceRTShadow(float3 P, float3 N)
@@ -1112,6 +1119,33 @@ PixelShaderOutput main(PixelShaderInput input)
 #else
 		const float4 tDebug = texGITemporal.Load(int3(tPx, 0));
 #endif
+		// 9: the non-finite values (NaN, infinite) of the bounce light's indirect light, at each
+		// step: magenta in the bounce light (t9, what the gather reads), yellow in the gather
+		// (t10), red in the temporal filter's history (t25), orange only after the denoise and
+		// the blur (t11). The rest is the scene, darker.
+		if (gi_debug > 8.5)
+		{
+#ifdef INSTANCED_RENDERING
+			const float4 bounce   = texBounce.Load(int4(tPx, input.viewId, 0));
+			const float4 gathered = texGI.Load(int4(tPx, input.viewId, 0));
+			const float4 filtered = texGIDenoised.Load(int4(tPx, input.viewId, 0));
+#else
+			const float4 bounce   = texBounce.Load(int3(tPx, 0));
+			const float4 gathered = texGI.Load(int3(tPx, 0));
+			const float4 filtered = texGIDenoised.Load(int3(tPx, 0));
+#endif
+			float3 color = 0.4 * background;
+			if (IsNonFinite(bounce))
+				color = float3(1, 0, 1);
+			else if (IsNonFinite(gathered))
+				color = float3(1, 1, 0);
+			else if (IsNonFinite(tDebug))
+				color = float3(1, 0, 0);
+			else if (IsNonFinite(filtered))
+				color = float3(1, 0.5, 0);
+			output.color = float4(color, 1);
+			return output;
+		}
 		output.color = float4(tDebug.a >= 1.0 ? tDebug.rgb : 0.25 * background, 1);
 		return output;
 	}

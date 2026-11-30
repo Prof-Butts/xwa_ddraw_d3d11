@@ -70,6 +70,13 @@ cbuffer ConstantBuffer : register(b13)
 	// 512 bytes
 };
 
+// True if any component is NaN or infinite. fxc assumes there are no NaNs and removes isnan()
+// (warning X3577), so this tests the exponent's bits. (The same as in PBRAddV2Common.h.)
+bool IsNonFinite(float4 v)
+{
+	return any((asuint(v) & 0x7F800000u) == 0x7F800000u);
+}
+
 struct PixelShaderInput
 {
 	float4 pos    : SV_POSITION;
@@ -147,6 +154,10 @@ float MatchHistory(float3 Pprev, uint viewId, out float3 history)
 			continue;
 		const float4 hist = HIST_LOAD(t);
 		const float w = ((k & 1) ? f.x : 1.0 - f.x) * ((k >> 1) ? f.y : 1.0 - f.y);
+		// The texels without weight are skipped, not added with weight 0: 0 * NaN is NaN. And
+		// the non-finite ones (there shouldn't be any, see main()) never come back.
+		if (w <= 0.0 || IsNonFinite(hist))
+			continue;
 		if (hist.a >= 1.0 && abs((hist.a - 1.0) - Pprev.z) <= depthTolerance * Pprev.z)
 		{
 			weight += w;
@@ -168,6 +179,12 @@ float4 main(PixelShaderInput input) : SV_TARGET
 	const int2 h = int2(input.pos.xy);
 	const int2 fp = min(h * (int)giScale, int2(fullSize) - 1);
 	const float4 current = CUR_LOAD(h);
+	// A non-finite gathered value (NaN, infinite) would stay in the history and spread a little
+	// every frame (pbr_gi_debug = 9 showed it: a growing black outline in the lighting pass,
+	// where LoadIndirectLight() mixes NaNs with valid texels). It becomes a pixel the gather
+	// skipped (a = 0): no light, and the filters and the lighting pass don't use it.
+	if (IsNonFinite(current))
+		return float4(0, 0, 0, 0);
 	// The pixels the gather skipped (the background) or that have no light nearby (GI_EMPTY)
 	// stay as they are, and aren't history next frame (their light is 0). They're most of the
 	// emitters' pixels, so they return before anything else is read.
@@ -251,7 +268,7 @@ float4 main(PixelShaderInput input) : SV_TARGET
 	// only part of the history's footprint matched, less of it is kept.
 	if (current.a < 0.9)
 		return current;
-	if (accumulate < 0.5 || match == 0 || any(isnan(history)))
+	if (accumulate < 0.5 || match == 0)
 		return float4(current.rgb, 1.0 + P.z);
 	return float4(lerp(current.rgb, history, temporalWeight * saturate(matchWeight)), 1.0 + P.z);
 }

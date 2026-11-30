@@ -193,8 +193,11 @@ PixelShaderOutput main(PixelShaderInput input)
 		// Write an emissive material where there's bloom:
 		output.ssaoMask.r = 0;
 		if (!bLinearBloom) output.ssMask.ba = bloom_alpha;
-		// Replace the current color with the lightmap color, where appropriate:
-		output.color.rgb = lerp(output.color.rgb, colorLight, alphaLight);
+		// Replace the current color with the lightmap color, where appropriate. In grayscale
+		// (Ctrl+W), only where it's bright (bloom_alpha), like XwaD3dPixelShader: many animated
+		// light maps have alpha almost everywhere, and their dark parts covered the gray surface.
+		const float lightBlend = (special_control & SPECIAL_CONTROL_GRAYSCALE_BIT) != 0 ? bloom_alpha : alphaLight;
+		output.color.rgb = lerp(output.color.rgb, colorLight, lightBlend);
 		//output.color.a = max(output.color.a, alphaLight);
 		// Apply the bloom strength to this lightmap
 		output.bloom.rgb *= fBloomStrength;

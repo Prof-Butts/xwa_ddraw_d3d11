@@ -89,7 +89,8 @@ PixelShaderOutput main(PixelShaderInput input)
 	//float3 HSV = RGBtoHSV(texelColor.xyz);
 	float4 hud_texelColor = float4(0, 0, 0, 1);
 	float brightness = ct_brightness;
-	if (HSV.z * alpha >= 0.8) {
+	const bool bBrightCover = HSV.z * alpha >= 0.8;
+	if (bBrightCover) {
 		// The cover texture is bright enough, go shadeless and make it brighter
 		// Increase the brightness:
 		HSV.z *= 1.2;
@@ -102,6 +103,13 @@ PixelShaderOutput main(PixelShaderInput input)
 		output.ssMask.b    = 1; // Shadeless material
 	}
 	
+	// Grayscale (Ctrl+W): the cover texture loses its color, like XwaD3dPixelShader; its bright
+	// (emissive) parts keep theirs, like the light textures
+	if ((special_control & SPECIAL_CONTROL_GRAYSCALE_BIT) != 0 && !bBrightCover)
+	{
+		texelColor.rgb = 0.7;
+		brightness = 1.0;
+	}
 	texelColor = lerp(hud_texelColor, brightness * texelColor, alpha);
 	// The diffuse value will be 1 (shadeless) wherever the cover texture is transparent:
 	//diffuse = lerp(1.0, diffuse, alpha);

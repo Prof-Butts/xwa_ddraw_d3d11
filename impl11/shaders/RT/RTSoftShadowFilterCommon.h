@@ -5,12 +5,24 @@
  *
  * The mask (RTShadowMaskPSCommon.h) has the shadow in x and the depth of the pixel it was
  * traced from in y. This is the same filter the lighting pass used to run at every pixel
- * (until commit 4462c1a4): a 5x5 Gaussian of the mask, 2 dilation steps
- * apart, where the taps on another surface (a depth more than RTSoftShadowThresholdMult * z
- * away) use the darkest value of the 3x3 texels around instead, so the shadows don't get a
- * lit halo at the edges of objects. At every screen pixel it took about 60 texture reads,
- * and the screen pixels of one mask texel all ran it on almost the same data; here it runs
- * once per texel, and the lighting pass upsamples the result (SoftShadowUpsample()).
+ * (until commit 4462c1a4), but dense: a Gaussian of the 7x7 texels around, where the taps on
+ * another surface (a depth more than RTSoftShadowThresholdMult * z away) use the darkest
+ * value of the 3x3 texels around on this texel's surface instead, so the shadows don't get a
+ * lit halo at the edges of objects. The old filter had 5x5 taps 2 texels apart (9x9 texels
+ * wide): it skipped every other row and column, so it turned a shadow one or two texels thick
+ * into parallel copies of it, 2 texels apart (stripes). At every screen pixel it took about
+ * 60 texture reads, and the screen pixels of one mask texel all ran it on almost the same
+ * data; here it runs once per texel, and the lighting pass upsamples the result
+ * (SoftShadowUpsample()).
+ *
+ * The pass is limited by the bytes the texture reads return. At 3200x1880 with
+ * RTShadowMaskSizeFactor = 4: 0.18 ms with these 7x7 Loads, 0.25 ms with 9x9 Loads (the old
+ * filter's width), 0.14 ms with the old 5x5 taps, and 0.31 ms with 9x9 Gathers (4 texels per
+ * read, but the shadow and the depth need one Gather each, which returns more bytes than the
+ * Loads). The 7x7 drops the 9x9's outer ring, whose weight is about 2% at
+ * raytracing_soft_shadow_sharpness = 0.5 and almost none at 1; at 0 (a flat blur) the soft
+ * edges are a bit narrower. For a 9x9 at about the 7x7's cost or less: a compute shader that
+ * loads its tile of the mask (and a 4-texel border) to groupshared memory once.
  *
  * Output: x = the filtered shadow, y = the texel's depth (copied from the mask), for the
  * upsample's depth test.
@@ -49,39 +61,42 @@ float4 main(PixelShaderInput input) : SV_TARGET
 	const float2 center = MASK_LOAD(px);
 	const float z = center.y;
 
-	// The spacing of the dilation's taps, in texels, and twice that for the filter's: the
-	// same as the per-pixel filter (max(2, RTShadowMaskSizeFactor) screen pixels)
-	const float sizeFactor = (float)RTShadowMaskSizeFactor;
-	const int d = max(1, (int)round(max(2.0, sizeFactor) / sizeFactor));
-
-	// The darkest value around, for the taps on other surfaces
+	// Objects far away should have bigger thresholds too
+	const float threshold = RTSoftShadowThresholdMult * z;
+	// The darkest value around on this texel's surface, for the taps on other surfaces. The
+	// darkest of all the texels around took the shadow of the surface behind (or in front of)
+	// an edge, and the taps replaced by it spread that shadow over this side of the edge.
 	float rtMin = center.x;
 	[unroll]
 	for (int dy = -1; dy <= 1; dy++)
 	{
 		[unroll]
 		for (int dx = -1; dx <= 1; dx++)
-			rtMin = min(rtMin, MASK_LOAD(clamp(px + d * int2(dx, dy), int2(0, 0), maxPx)).x);
+		{
+			const float2 tap = MASK_LOAD(clamp(px + int2(dx, dy), int2(0, 0), maxPx));
+			if (abs(z - tap.y) < threshold)
+				rtMin = min(rtMin, tap.x);
+		}
 	}
 
-	// The Gaussian weights, exp(-RTGaussFactor * (i^2 + j^2)), are powers of one value
-	const float g1 = exp(-RTGaussFactor);
-	const float g2 = g1 * g1;
-	const float g4 = g2 * g2;
-	// Objects far away should have bigger thresholds too
-	const float threshold = RTSoftShadowThresholdMult * z;
+	// The Gaussian, the same as the old filter's exp(-RTGaussFactor * (i^2 + j^2)) with i and j
+	// in its steps (2 texels): exp(-RTGaussFactor * (u^2 + v^2) / 4) with u and v in texels,
+	// cut at 3 texels (the weights are normalized). It's separable: the product of the 1D
+	// weights of u and v.
+	float w[4];
+	[unroll]
+	for (int a = 0; a <= 3; a++)
+		w[a] = exp(-RTGaussFactor * 0.25 * (float)(a * a));
 	float rtVal = 0;
 	float Gsum = 0;
 	[unroll]
-	for (int i = -2; i <= 2; i++)
+	for (int v = -3; v <= 3; v++)
 	{
 		[unroll]
-		for (int j = -2; j <= 2; j++)
+		for (int u = -3; u <= 3; u++)
 		{
-			const float2 tap = MASK_LOAD(clamp(px + 2 * d * int2(j, i), int2(0, 0), maxPx));
-			// i and j are constants here, so this picks one of the powers
-			const int k = i * i + j * j;
-			const float G = k == 0 ? 1.0 : (k == 1 ? g1 : (k == 2 ? g2 : (k == 4 ? g4 : (k == 5 ? g4 * g1 : g4 * g4))));
+			const float2 tap = MASK_LOAD(clamp(px + int2(u, v), int2(0, 0), maxPx));
+			const float G = w[abs(u)] * w[abs(v)];
 			rtVal += G * (abs(z - tap.y) < threshold ? tap.x : rtMin);
 			Gsum += G;
 		}

@@ -2815,7 +2815,9 @@ bool LoadSSAOParams() {
 				g_RTConstantsBuffer.RTEnableSoftShadows = g_bRTEnableSoftShadows;
 			}
 			if (_stricmp(param, "raytracing_shadow_mask_size_factor") == 0) {
-				g_RTConstantsBuffer.RTShadowMaskSizeFactor = (int)fValue;
+				// At least 2: the soft-shadow filter's taps are 1 texel apart, which at full
+				// resolution (1) is too narrow (RTSoftShadowFilterCommon.h)
+				g_RTConstantsBuffer.RTShadowMaskSizeFactor = max(2, (int)fValue);
 			}
 			if (_stricmp(param, "raytracing_soft_shadow_sharpness") == 0) {
 				// 0.01 --> Soft

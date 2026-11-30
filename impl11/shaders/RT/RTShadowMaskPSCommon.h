@@ -41,12 +41,18 @@ PixelShaderOutput main(PixelShaderInput input)
 	//return output;
 	// DEBUG
 
+	// One full-resolution pixel, the one at (or next to) the texel's center. A bilinear sample
+	// of the position and normal buffers blended the pixels on both sides of the edges of
+	// objects: at RTShadowMaskSizeFactor = 2 or 4 the texels' centers are at the corners of 4
+	// pixels, so the rays started from points in the air between the surfaces, and their
+	// shadows bled over the edges.
+	const int2 fullPx = int2(input.pos.xy * (float)RTShadowMaskSizeFactor);
 #ifdef INSTANCED_RENDERING
-	const float3 P      = texPos.Sample(sampler0, float3(input.uv, input.viewId)).xyz;
-	const float4 Normal = texNormal.Sample(sampler0, float3(input.uv, input.viewId));
+	const float3 P      = texPos.Load(int4(fullPx, input.viewId, 0)).xyz;
+	const float4 Normal = texNormal.Load(int4(fullPx, input.viewId, 0));
 #else
-	const float3 P      = texPos.Sample(sampler0, input.uv).xyz;
-	const float4 Normal = texNormal.Sample(sampler0, input.uv);
+	const float3 P      = texPos.Load(int3(fullPx, 0)).xyz;
+	const float4 Normal = texNormal.Load(int3(fullPx, 0));
 #endif
 	const float3 N      = Normal.xyz;
 

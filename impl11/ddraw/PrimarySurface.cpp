@@ -4728,7 +4728,11 @@ void PrimarySurface::DeferredPass()
 	const bool bSoftShadowPass = IsSoftShadowFilterPassActive(resources);
 	g_ShadingSys_PSBuffer.gi_filtered_shadow = (bSoftShadowPass && g_bPBRGIFilteredShadows) ? 1.0f : 0.0f;
 	if (bSoftShadowPass)
+	{
+		resources->BeginAnnotatedEvent(L"RTSoftShadowFilter");
 		RenderSoftShadowFilter(resources);
+		resources->EndAnnotatedEvent();
+	}
 
 	// Set the lights and the Shading System Constant Buffer
 	SetLights(_deviceResources, 0.0f);

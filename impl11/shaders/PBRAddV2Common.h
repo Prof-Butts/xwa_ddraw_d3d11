@@ -555,6 +555,47 @@ float3 GTAODiffuseAO(float ao, float3 albedo)
 	return lerp(ao, GTAOMultiBounce(ao, albedo), gtao_multibounce);
 }
 
+// The ray-traced shadow of all the lights at a point P with the smooth normal N, the same as
+// the RT shadow mask (RTShadowMaskPSCommon.h), for raytracing_enable_soft_shadows = 0.
+float TraceRTShadow(float3 P, float3 N)
+{
+	float rt_shadow_factor = 1.0;
+	for (uint i = 0; i < LightCount; i++)
+	{
+		float black_level, dummyMinZ, dummyMaxZ;
+		get_black_level_and_minmaxZ(i, black_level, dummyMinZ, dummyMaxZ);
+		// Skip lights that won't project black-enough shadows
+		if (black_level > 0.95)
+			continue;
+
+		const float3 L = LightVector[i].xyz;
+		const float dotLFlatN = dot(L, N); // The "flat" normal is needed here (without Normal Mapping)
+		// "hover" prevents noise by displacing the origin of the ray away from the surface
+		// The displacement is directly proportional to the depth of the surface
+		// The position buffer's Z increases with depth
+		// The normal buffer's Z+ points towards the camera
+		// We have to invert N.z:
+		const float3 hover = 0.01 * P.z * float3(N.x, N.y, -N.z);
+		// Don't do raytracing on surfaces that face away from the light source
+		if (dotLFlatN > 0.01)
+		{
+			Ray ray;
+			ray.origin = P + hover; // Metric, Y+ is up, Z+ is forward.
+			ray.dir = float3(L.x, -L.y, -L.z);
+			ray.max_dist = RT_MAX_DIST;
+
+			Intersection inters = TLASTraceRaySimpleHit(ray);
+			if (inters.TriID > -1)
+				rt_shadow_factor *= black_level;
+		}
+		else
+		{
+			rt_shadow_factor *= black_level;
+		}
+	}
+	return rt_shadow_factor;
+}
+
 // The soft shadows at a pixel at depth z: the 4 nearest texels of the shadows filtered at
 // the mask's resolution (rtSoftShadow, RTSoftShadowFilterCommon.h), blended with bilinear
 // weights and skipping the ones at another depth (more than RTSoftShadowThresholdMult * z
@@ -636,39 +677,7 @@ float ComputeSunShadowFactor(PixelShaderInput input, float3 P, float3 N)
 		else
 		{
 			// Do ray-tracing right here, no RTShadowMask
-			for (uint i = 0; i < LightCount; i++)
-			{
-				float black_level, dummyMinZ, dummyMaxZ;
-				get_black_level_and_minmaxZ(i, black_level, dummyMinZ, dummyMaxZ);
-				// Skip lights that won't project black-enough shadows
-				if (black_level > 0.95)
-					continue;
-
-				const float3 L = LightVector[i].xyz;
-				const float dotLFlatN = dot(L, N); // The "flat" normal is needed here (without Normal Mapping)
-				// "hover" prevents noise by displacing the origin of the ray away from the surface
-				// The displacement is directly proportional to the depth of the surface
-				// The position buffer's Z increases with depth
-				// The normal buffer's Z+ points towards the camera
-				// We have to invert N.z:
-				const float3 hover = 0.01 * P.z * float3(N.x, N.y, -N.z);
-				// Don't do raytracing on surfaces that face away from the light source
-				if (dotLFlatN > 0.01)
-				{
-					Ray ray;
-					ray.origin = P + hover; // Metric, Y+ is up, Z+ is forward.
-					ray.dir = float3(L.x, -L.y, -L.z);
-					ray.max_dist = RT_MAX_DIST;
-
-					Intersection inters = TLASTraceRaySimpleHit(ray);
-					if (inters.TriID > -1)
-						rt_shadow_factor *= black_level;
-				}
-				else
-				{
-					rt_shadow_factor *= black_level;
-				}
-			}
+			rt_shadow_factor = TraceRTShadow(P, N);
 		}
 	}
 

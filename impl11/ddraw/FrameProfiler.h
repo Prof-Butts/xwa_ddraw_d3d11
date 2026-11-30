@@ -125,11 +125,6 @@ public:
 	bool IsEnabled() const { return _mode != 0; }
 	int Mode() const { return _mode; }
 
-	// The frame rate and frame time for the screen (PrimarySurface::RenderText()), updated
-	// twice a second; 0 until the first update
-	double DisplayFps() const { return _displayFps; }
-	double DisplayFrameMs() const { return _displayFrameMs; }
-
 private:
 	static const int NUM_QUERY_SETS = 5;
 	static const int MAX_TIMESTAMPS = 512;
@@ -196,10 +191,6 @@ private:
 	double _gpuFrameMsSum = 0.0;
 	double _gpuSelfMsSum = 0.0; // The sum of the events' GPU self times, over the window
 	int _gpuFrames = 0;
-	// For the screen: the frames since the last update, and their time
-	int _displayFrames = 0;
-	LONGLONG _displayTicks = 0;
-	double _displayFps = 0.0, _displayFrameMs = 0.0;
 
 	LONGLONG Now()
 	{
@@ -395,9 +386,6 @@ private:
 			}
 			if (_freq.QuadPart == 0)
 				QueryPerformanceFrequency(&_freq);
-			_displayFrames = 0;
-			_displayTicks = 0;
-			_displayFps = _displayFrameMs = 0.0;
 			ResetWindow();
 			log_debug("[DBG] [PROF] Frame profiler %s", _mode == 0 ? "off" : (_mode == 1 ? "on (normal)" : "on (precise)"));
 		}
@@ -432,16 +420,6 @@ private:
 				if (ticks < _frameTicksMin) _frameTicksMin = ticks;
 				if (ticks > _frameTicksMax) _frameTicksMax = ticks;
 				_topLevelSum += _topLevelTicks;
-				// The on-screen frame rate, twice a second
-				_displayFrames++;
-				_displayTicks += ticks;
-				if (TicksToMs((double)_displayTicks) >= 500.0)
-				{
-					_displayFrameMs = TicksToMs((double)_displayTicks) / _displayFrames;
-					_displayFps = 1000.0 / _displayFrameMs;
-					_displayFrames = 0;
-					_displayTicks = 0;
-				}
 			}
 		}
 		_lastBoundary = now;

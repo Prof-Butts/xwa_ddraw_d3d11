@@ -11809,6 +11809,56 @@ void PrimarySurface::RenderRTShadowMask()
 /// Call this function every frame to detect when a mission has restarted.
 /// Courtesy of Jeremy, of course :)
 /// </summary>
+// The frame rate on the screen (ShowFPS in ddraw.cfg, or while the frame profiler is on): the
+// average of the frames presented in the last half second. Only a clock read per frame.
+static struct
+{
+	LONGLONG last = 0, ticks = 0, freq = 0;
+	int frames = 0;
+	double fps = 0.0, frameMs = 0.0;
+} s_fpsCounter;
+
+static bool IsFpsCounterOn()
+{
+	return g_config.ShowFPS || g_FrameProfiler.IsEnabled();
+}
+
+// Called right after each 3D Present
+static void UpdateFpsCounter()
+{
+	if (!IsFpsCounterOn())
+	{
+		s_fpsCounter.last = 0;
+		return;
+	}
+	LARGE_INTEGER now;
+	QueryPerformanceCounter(&now);
+	if (s_fpsCounter.freq == 0)
+	{
+		LARGE_INTEGER freq;
+		QueryPerformanceFrequency(&freq);
+		s_fpsCounter.freq = freq.QuadPart;
+	}
+	if (s_fpsCounter.last != 0)
+	{
+		const LONGLONG ticks = now.QuadPart - s_fpsCounter.last;
+		// Long gaps (loading, menus without 3D) aren't frames
+		if (ticks < s_fpsCounter.freq)
+		{
+			s_fpsCounter.frames++;
+			s_fpsCounter.ticks += ticks;
+			if (2 * s_fpsCounter.ticks >= s_fpsCounter.freq)
+			{
+				s_fpsCounter.frameMs = 1000.0 * s_fpsCounter.ticks / s_fpsCounter.freq / s_fpsCounter.frames;
+				s_fpsCounter.fps = 1000.0 / s_fpsCounter.frameMs;
+				s_fpsCounter.frames = 0;
+				s_fpsCounter.ticks = 0;
+			}
+		}
+	}
+	s_fpsCounter.last = now.QuadPart;
+}
+
 void DetectMissionRestart()
 {
 	static std::string _mission;
@@ -13787,6 +13837,7 @@ HRESULT PrimarySurface::Flip(
 				this->_deviceResources->GetPresentFlags(bEnableVSync ? 1 : 0));
 			// The frame profiler's frame ends here (EnableFrameProfiler, Ctrl+Alt+Y)
 			g_FrameProfiler.PresentEnd(this->_deviceResources->_d3dDevice, this->_deviceResources->_d3dDeviceContext);
+			UpdateFpsCounter();
 			if (FAILED(hr))
 			{
 				static bool messageShown = false;
@@ -15656,14 +15707,14 @@ out:
 			g_TimedMessages[i].y, g_TimedMessages[i].color);
 	}
 
-	// The frame rate while the frame profiler is on (Ctrl+Alt+Y). It's centered above the
+	// The frame rate (ShowFPS, or while the frame profiler is on). It's centered above the
 	// timed messages (their first row is at 0.189 of the height): with the dynamic cockpit,
 	// ClearHUDRegions() erases the 2D HUD's corners (the sensors are at the top), and the
 	// text there was never seen.
-	if (g_FrameProfiler.IsEnabled() && g_FrameProfiler.DisplayFps() > 0.0)
+	if (IsFpsCounterOn() && s_fpsCounter.fps > 0.0)
 	{
 		char buf[64];
-		sprintf_s(buf, 64, "%0.1f fps (%0.2f ms)", g_FrameProfiler.DisplayFps(), g_FrameProfiler.DisplayFrameMs());
+		sprintf_s(buf, 64, "%0.1f fps (%0.2f ms)", s_fpsCounter.fps, s_fpsCounter.frameMs);
 		DisplayCenteredText(buf, FONT_MEDIUM_IDX, (short)(0.07f * g_fCurInGameHeight), 0xFFFFFF);
 	}
 

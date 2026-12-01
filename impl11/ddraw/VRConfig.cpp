@@ -2469,7 +2469,7 @@ bool LoadSSAOParams() {
 	g_ShadingSys_PSBuffer.HDR_white_point = g_fHDRWhitePoint;
 	g_fGlobalAmbient = 0.005f;
 	g_fHangarAmbient = 0.05f;
-	g_fPBRAmbient = 0.2f;
+	g_fPBRAmbient = 0.1f;
 	g_fPBRHangarAmbient = 0.2f;
 	g_fPBRLightsIntensity = 2.0f;
 	g_fPBRLaserLightIntensity = 5.0f;

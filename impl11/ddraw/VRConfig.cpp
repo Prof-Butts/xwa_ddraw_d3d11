@@ -208,7 +208,7 @@ bool g_bKeepMouseInsideWindow = false;
 // SSAO
 float g_fMoireOffsetDir = 0.02f, g_fMoireOffsetInd = 0.1f;
 SSAOTypeEnum g_SSAO_Type = SSO_AMBIENT;
-// When g_SSAO_Type is SSO_PBR, this selects the new PBR shading (ssao_type = PBR) instead of
+// When g_SSAO_Type is SSO_PBR, this selects the new PBR shading (ssao_type = PBR_GI) instead of
 // the legacy one. Ctrl+Alt+M switches between them.
 bool g_bPBRShadingV2 = false;
 float g_fPBRExposure = 1.5f;
@@ -2547,6 +2547,13 @@ bool LoadSSAOParams() {
 					}
 				}
 				else if (_stricmp(svalue, "PBR") == 0)
+				{
+					// The legacy PBR shading
+					g_SSAO_Type = SSO_PBR;
+					g_bPBRShadingV2 = false;
+					SetHDRState(true);
+				}
+				else if (_stricmp(svalue, "PBR_GI") == 0)
 				{
 					// The new PBR shading. raytracing_enabled also sets SSO_PBR, but it doesn't
 					// change g_bPBRShadingV2, so this setting is kept when RT is enabled.

@@ -1,5 +1,5 @@
 /*
- * Deferred PBR shading pass, used when ssao_type = PBR.
+ * Deferred PBR shading pass, used when ssao_type = PBR_GI.
  * Copyright 2019, Leo Reyes.
  * Licensed under the MIT license. See LICENSE.txt
  *

@@ -2,7 +2,7 @@
 #define PBR_SHADING_V2_H
 
 /*
- * BRDF and color functions for the PBR shading mode (ssao_type = PBR).
+ * BRDF and color functions for the PBR shading mode (ssao_type = PBR_GI).
  *
  * Light convention: a light's color is the radiance that a white, perfectly diffuse
  * surface facing the light reflects. In other words, the irradiance is PI * color.

@@ -1,5 +1,5 @@
 /*
- * Ground Truth Ambient Occlusion (GTAO) with bent normals, used by ssao_type = PBR.
+ * Ground Truth Ambient Occlusion (GTAO) with bent normals, used by ssao_type = PBR_GI.
  * Licensed under the MIT license. See LICENSE.txt
  *
  * Based on "Practical Real-Time Strategies for Accurate Indirect Occlusion" (Jimenez et al.,

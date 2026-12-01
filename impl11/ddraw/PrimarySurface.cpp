@@ -2489,7 +2489,7 @@ static Vector4 GetXwaLightDir(int idx)
 		0.0f);
 }
 
-// True when the deferred pass uses the new PBR shading (ssao_type = PBR). It reads the
+// True when the deferred pass uses the new PBR shading (ssao_type = PBR_GI). It reads the
 // pbr_* versions of ambient, hangar_ambient, HDR_lights_intensity and laser_light_intensity.
 // The headlights have their own pass, which keeps using the original settings.
 static bool IsPBRShadingV2Active()
@@ -4345,7 +4345,7 @@ static void BuildGIGeomMips(DeviceResources* resources, int scale)
 }
 
 /*
- * GTAO: ambient occlusion and bent normals for the new PBR shading (ssao_type = PBR).
+ * GTAO: ambient occlusion and bent normals for the new PBR shading (ssao_type = PBR_GI).
  * Two full-screen passes: GTAO (position + normal buffers -> _gtaoBuf) and a 4x4 denoise
  * filter (_gtaoBuf -> _gtaoBufDenoised). DeferredPass() binds _gtaoBufDenoised to t1.
  * With pbr_gtao_coarse = 1, the same two passes run again at quarter resolution with a

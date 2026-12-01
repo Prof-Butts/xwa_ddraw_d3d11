@@ -3158,7 +3158,7 @@ HRESULT DeviceResources::OnSizeChanged(HWND hWnd, DWORD dwWidth, DWORD dwHeight)
 					goto out;
 				}
 
-				// GTAO (ssao_type = PBR): bent normal + AO, before and after the denoise pass
+				// GTAO (ssao_type = PBR_GI): bent normal + AO, before and after the denoise pass
 				desc.Format = HDR_FORMAT;
 				step = "_gtaoBuf";
 				hr = this->_d3dDevice->CreateTexture2D(&desc, nullptr, &this->_gtaoBuf);
@@ -5580,7 +5580,7 @@ HRESULT DeviceResources::LoadResources()
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_shadingSysBuffer)))
 		return hr;
 
-	// GTAO constant buffer (ssao_type = PBR)
+	// GTAO constant buffer (ssao_type = PBR_GI)
 	constantBufferDesc.ByteWidth = 112;
 	static_assert(sizeof(GTAOCBuffer) == 112, "sizeof(GTAOCBuffer) must be 112");
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_gtaoConstantBuffer)))

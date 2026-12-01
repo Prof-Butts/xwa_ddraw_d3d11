@@ -400,7 +400,7 @@ typedef struct PSShadingSystemCBStruct {
 	float ambient_tint[3];       // Multiplies the ambient light
 	// 1136 bytes
 	float albedo_floor;          // The albedo of black areas: dark colors are lifted to this
-	// Color grading, only used when ssao_type = PBR (pbr_grade_*). Neutral: all 1.
+	// Color grading, only used when ssao_type = PBR_GI (pbr_grade_*). Neutral: all 1.
 	float grade_contrast;        // Contrast around mid-gray, on the final colors
 	float grade_saturation;      // 0 = gray, 1 = unchanged
 	float gtao_enabled;          // 1 when the GTAO buffer (bent normal + AO) is bound to t1
@@ -442,7 +442,7 @@ typedef struct PSShadingSystemCBStruct {
 	// 1408 bytes
 } PSShadingSystemCB;
 
-// The settings of the GTAO passes (ssao_type = PBR). See GTAOCBuffer.h.
+// The settings of the GTAO passes (ssao_type = PBR_GI). See GTAOCBuffer.h.
 typedef struct GTAOCBufferStruct {
 	float buffer_size[2];        // Size of the full-resolution buffers, in pixels
 	float radius;                // Meters

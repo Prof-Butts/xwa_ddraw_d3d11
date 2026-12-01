@@ -209,8 +209,9 @@ bool g_bKeepMouseInsideWindow = false;
 float g_fMoireOffsetDir = 0.02f, g_fMoireOffsetInd = 0.1f;
 SSAOTypeEnum g_SSAO_Type = SSO_AMBIENT;
 // When g_SSAO_Type is SSO_PBR, this selects the new PBR shading (ssao_type = PBR_GI) instead of
-// the legacy one. Ctrl+Alt+M switches between them.
-bool g_bPBRShadingV2 = false;
+// the legacy one. Ctrl+Alt+M switches between them. It's the default when SSAO.cfg has no
+// ssao_type; any other ssao_type selects the legacy one (RT forces SSO_PBR).
+bool g_bPBRShadingV2 = true;
 float g_fPBRExposure = 1.5f;
 float g_fPBRMinAlbedo = 0.04f;
 Vector3 g_PBRAmbientColor = Vector3(1.0f, 1.0f, 1.0f);
@@ -2354,8 +2355,9 @@ bool LoadSSAOParams() {
 	g_SSAO_PSCBuffer.debug = 0;
 	g_SSAO_PSCBuffer.moire_scale = 0.5f; // Previous: 0.1f
 	g_fSSAOAlphaOfs = 0.5;
+	// Without ssao_type, the new PBR shading (like ssao_type = PBR_GI)
 	g_SSAO_Type = SSO_PBR;
-	g_bPBRShadingV2 = false;
+	g_bPBRShadingV2 = true;
 	g_fPBRExposure = 1.5f;
 	g_fPBRMinAlbedo = 0.04f;
 	g_PBRAmbientColor = Vector3(1.0f, 1.0f, 1.0f);
@@ -2527,6 +2529,9 @@ bool LoadSSAOParams() {
 			}
 
 			else if (_stricmp(param, "ssao_type") == 0) {
+				// Only PBR_GI selects the new PBR shading. With the other values, RT (which
+				// forces SSO_PBR) keeps using the legacy one, as before.
+				g_bPBRShadingV2 = false;
 				if (_stricmp(svalue, "ambient") == 0)
 					g_SSAO_Type = SSO_AMBIENT;
 				else if (_stricmp(svalue, "directional") == 0)

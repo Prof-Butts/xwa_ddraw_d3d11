@@ -3099,6 +3099,7 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 	// Ctrl+Alt+I turns the emitters' light off: no boost (no light in the bounced light's pass
 	// either), and no pass of their own
 	g_ShadingSys_PSBuffer.gi_emitter_boost = g_bPBRGIEmittersOn ? g_fPBRGIEmitterBoost : 0.0f;
+	g_ShadingSys_PSBuffer.gi_lava_intensity = g_fPBRGILavaIntensity;
 	g_ShadingSys_PSBuffer.gi_emitters = (g_bPBRGIEmitters && g_bPBRGIEmittersOn) ? 1.0f : 0.0f;
 	g_ShadingSys_PSBuffer.gi_albedo = g_fPBRGIAlbedo;
 	g_ShadingSys_PSBuffer.gi_metallicity = g_fPBRGIMetallicity;

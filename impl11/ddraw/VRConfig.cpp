@@ -252,6 +252,7 @@ float g_fPBRGIThickness = 0.1f;
 float g_fPBRGIRadius = 250.0f, g_fPBRGIMaxRadius = 0.25f;
 float g_fPBRGIIntensity = 20.0f;
 float g_fPBRGIEmitterBoost = 80.0f;
+float g_fPBRGILavaIntensity = 10.0f;
 int g_iPBRGIBlurRadius = 8;
 bool g_bPBRGIEmitters = true;
 // Ctrl+Alt+I: false turns the emitters' indirect light off, in either path (their own pass, or
@@ -2399,6 +2400,7 @@ bool LoadSSAOParams() {
 	g_fPBRGIMaxRadius = 0.25f;
 	g_fPBRGIIntensity = 20.0f;
 	g_fPBRGIEmitterBoost = 80.0f;
+	g_fPBRGILavaIntensity = 10.0f;
 	g_iPBRGIBlurRadius = 8;
 	g_bPBRGIEmitters = true;
 	g_iPBRGIEmitterScale = 2;
@@ -2705,6 +2707,9 @@ bool LoadSSAOParams() {
 			}
 			else if (_stricmp(param, "pbr_gi_emitter_boost") == 0) {
 				g_fPBRGIEmitterBoost = max(0.0f, fValue);
+			}
+			else if (_stricmp(param, "pbr_gi_lava_intensity") == 0) {
+				g_fPBRGILavaIntensity = max(0.0f, fValue);
 			}
 			else if (_stricmp(param, "pbr_gi_blur_radius") == 0) {
 				g_iPBRGIBlurRadius = max(0, min(16, (int)fValue));

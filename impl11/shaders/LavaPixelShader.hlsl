@@ -419,8 +419,10 @@ PixelShaderOutput main(PixelShaderInput input)
 	//output.normal = 0; // float4(N, SSAOAlpha);
 	output.normal = float4(N, 1); // float4(N, SSAOAlpha);
 
-	// ssaoMask: Material, Glossiness, Specular Intensity
-	output.ssaoMask = float4(fSSAOMaskVal, fGlossiness, fSpecInt, alpha);
+	// ssaoMask: Material, Glossiness, Specular Intensity. The material is the lava's flag for the
+	// new PBR shading's emitters (pbr_gi_lava_intensity): the lava is shadeless, so it has no
+	// material of its own.
+	output.ssaoMask = float4(LAVA_EMITTER_MASK, fGlossiness, fSpecInt, alpha);
 	// SS Mask: Glass, Specular Value, Shadeless
 	output.ssMask = float4(0, fSpecVal, 1.0, alpha);
 

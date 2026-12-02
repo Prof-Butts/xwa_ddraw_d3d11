@@ -824,6 +824,16 @@ float3 ComputeDynamicLights(float3 pos3D, float3 N, float lightOcclusion, float3
 	return laser_light_sum;
 }
 
+// The light of one full-resolution texel as an emitter (the emitter pass and the bounce light
+// pass): its color where the shadeless mask is near 1, times its coverage (the mask's alpha).
+// The lava flags itself in ssaoMask.r (LAVA_EMITTER_MASK), and its light gets
+// pbr_gi_lava_intensity too.
+float3 EmitterTexelLight(float3 color, float4 ssMaskTexel, float materialMask)
+{
+	const float intensity = materialMask >= LAVA_EMITTER_MASK_MIN ? gi_lava_intensity : 1.0;
+	return intensity * smoothstep(0.9, 1.0, ssMaskTexel.z) * saturate(ssMaskTexel.a) * SRGBToLinear(color);
+}
+
 #if defined(GI_EMITTER_PASS)
 /*
  * The emitter light pass (GIEmitters.hlsl, pbr_gi_emitters): the light of the true emitters
@@ -848,11 +858,13 @@ float4 main(PixelShaderInput input) : SV_TARGET0
 #ifdef INSTANCED_RENDERING
 			const float3 blockColor = texColor.Load(int4(blockPx + int2(bx, by), input.viewId, 0)).rgb;
 			const float4 blockMask = texSSMask.Load(int4(blockPx + int2(bx, by), input.viewId, 0));
+			const float blockMaterial = texSSAOMask.Load(int4(blockPx + int2(bx, by), input.viewId, 0)).x;
 #else
 			const float3 blockColor = texColor.Load(int3(blockPx + int2(bx, by), 0)).rgb;
 			const float4 blockMask = texSSMask.Load(int3(blockPx + int2(bx, by), 0));
+			const float blockMaterial = texSSAOMask.Load(int3(blockPx + int2(bx, by), 0)).x;
 #endif
-			emitted += smoothstep(0.9, 1.0, blockMask.z) * saturate(blockMask.a) * SRGBToLinear(blockColor);
+			emitted += EmitterTexelLight(blockColor, blockMask, blockMaterial);
 		}
 	}
 	return float4(emitted * gi_emitter_boost / (scale * scale), 1.0);
@@ -926,11 +938,13 @@ float4 main(PixelShaderInput input) : SV_TARGET0
 #ifdef INSTANCED_RENDERING
 			const float3 blockColor = texColor.Load(int4(blockPx + int2(bx, by), input.viewId, 0)).rgb;
 			const float4 blockMask = texSSMask.Load(int4(blockPx + int2(bx, by), input.viewId, 0));
+			const float blockMaterial = texSSAOMask.Load(int4(blockPx + int2(bx, by), input.viewId, 0)).x;
 #else
 			const float3 blockColor = texColor.Load(int3(blockPx + int2(bx, by), 0)).rgb;
 			const float4 blockMask = texSSMask.Load(int3(blockPx + int2(bx, by), 0));
+			const float blockMaterial = texSSAOMask.Load(int3(blockPx + int2(bx, by), 0)).x;
 #endif
-			emitted += smoothstep(0.9, 1.0, blockMask.z) * saturate(blockMask.a) * SRGBToLinear(blockColor);
+			emitted += EmitterTexelLight(blockColor, blockMask, blockMaterial);
 		}
 	}
 	emitted *= gi_emitter_boost / (GI_SCALE * GI_SCALE);

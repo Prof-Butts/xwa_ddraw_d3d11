@@ -77,6 +77,6 @@ cbuffer ConstantBuffer : register(b4)
 	float gi_albedo;          // pbr_gi_albedo: how much the albedo tints the indirect light (1: physically correct, 0: none)
 	float gi_metallicity;     // pbr_gi_metallicity: how much the metallicity removes it (1: physically correct, 0: none)
 	float gi_filtered_shadow;  // pbr_gi_filtered_shadows: 1, the bounce light reads the filtered RT shadow mask (t24)
-	float unused_ss9;
+	float gi_lava_intensity;  // pbr_gi_lava_intensity: multiplies the lava's light as an emitter (LAVA_EMITTER_MASK)
 	// 1408 bytes
 };

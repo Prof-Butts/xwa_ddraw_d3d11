@@ -38,6 +38,9 @@ Config::Config()
 	this->AnisotropicFilteringEnabled = true;
 	this->VSyncEnabled = true;
 	this->VSyncEnabledInHangar = true;
+	this->FrameProfilerMode = 0;
+	this->ShowFPS = false;
+	this->AllowTearing = false;
 	this->WireframeFillMode = false;
 	this->JoystickEmul = 0;
 
@@ -159,6 +162,18 @@ Config::Config()
 			else if (name == "EnableVSyncInHangar")
 			{
 				this->VSyncEnabledInHangar = stoi(value) != 0;
+			}
+			else if (name == "EnableFrameProfiler")
+			{
+				this->FrameProfilerMode = max(0, min(2, stoi(value)));
+			}
+			else if (name == "ShowFPS")
+			{
+				this->ShowFPS = stoi(value) != 0;
+			}
+			else if (name == "AllowTearing")
+			{
+				this->AllowTearing = stoi(value) != 0;
 			}
 			else if (name == "FillWireframe")
 			{

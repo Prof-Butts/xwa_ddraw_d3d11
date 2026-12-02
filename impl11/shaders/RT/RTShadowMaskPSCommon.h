@@ -41,12 +41,18 @@ PixelShaderOutput main(PixelShaderInput input)
 	//return output;
 	// DEBUG
 
+	// One full-resolution pixel, the one at (or next to) the texel's center. A bilinear sample
+	// of the position and normal buffers blended the pixels on both sides of the edges of
+	// objects: at RTShadowMaskSizeFactor = 2 or 4 the texels' centers are at the corners of 4
+	// pixels, so the rays started from points in the air between the surfaces, and their
+	// shadows bled over the edges.
+	const int2 fullPx = int2(input.pos.xy * (float)RTShadowMaskSizeFactor);
 #ifdef INSTANCED_RENDERING
-	const float3 P      = texPos.Sample(sampler0, float3(input.uv, input.viewId)).xyz;
-	const float4 Normal = texNormal.Sample(sampler0, float3(input.uv, input.viewId));
+	const float3 P      = texPos.Load(int4(fullPx, input.viewId, 0)).xyz;
+	const float4 Normal = texNormal.Load(int4(fullPx, input.viewId, 0));
 #else
-	const float3 P      = texPos.Sample(sampler0, input.uv).xyz;
-	const float4 Normal = texNormal.Sample(sampler0, input.uv);
+	const float3 P      = texPos.Load(int3(fullPx, 0)).xyz;
+	const float4 Normal = texNormal.Load(int3(fullPx, 0));
 #endif
 	const float3 N      = Normal.xyz;
 
@@ -60,7 +66,11 @@ PixelShaderOutput main(PixelShaderInput input)
 	// If I remove the following, then the bloom mask is messed up!
 	// The skybox gets alpha = 0, but when MSAA is on, alpha goes from 0 to 0.5
 	if (Normal.w < 0.475) {
+#ifdef RT_DIAG_HEAT
+		output.color = float4(0, 0, 0, 1); // No rays
+#else
 		output.color = float4(rt_shadow_factor, P.z, 0, 1);
+#endif
 		return output;
 	}
 
@@ -90,7 +100,14 @@ PixelShaderOutput main(PixelShaderInput input)
 			ray.dir = float3(L.x, -L.y, -L.z);
 			ray.max_dist = RT_MAX_DIST;
 
+#ifdef RT_DIAG_NO_TRACE
+			// TEMPORARY diagnostic (Ctrl+Alt+T): no traversal, every ray misses, to measure the
+			// pass's fixed cost
+			Intersection inters;
+			inters.TriID = -1;
+#else
 			Intersection inters = TLASTraceRaySimpleHit(ray);
+#endif
 			if (inters.TriID > -1)
 				rt_shadow_factor *= black_level;
 		}
@@ -100,6 +117,12 @@ PixelShaderOutput main(PixelShaderInput input)
 		}
 	}
 
+#ifdef RT_DIAG_HEAT
+	// TEMPORARY diagnostic (Ctrl+Alt+T): the nodes popped and the triangles tested by this
+	// pixel's rays, instead of the shadow (the lighting pass shows them, rt_debug)
+	output.color = float4(g_RTNodeVisits, g_RTTriangleTests, 0, 1);
+#else
 	output.color = float4(rt_shadow_factor, P.z, 0, 1);
+#endif
 	return output;
 }

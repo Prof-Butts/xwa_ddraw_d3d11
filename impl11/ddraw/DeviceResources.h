@@ -8,6 +8,7 @@
 #include "../shaders/shader_common.h"
 #include <vector>
 #include "common.h"
+#include <dxgi1_5.h> // DXGI_PRESENT_ALLOW_TEARING (AllowTearing)
 #include "effects.h"
 
 enum RenderMainColorKeyType
@@ -146,6 +147,7 @@ public:
 	void InitVSConstantBufferMatrix(ID3D11Buffer** buffer, const VertexShaderMatrixCB* vsCBuffer);
 	void InitPSConstantShadingSystem(ID3D11Buffer** buffer, const PSShadingSystemCB* psCBuffer);
 	void InitPSConstantBufferGTAO(const GTAOCBuffer* psCBuffer);
+	void InitPSConstantBufferGITemporal(const GITemporalCBuffer* psCBuffer);
 	void InitVSConstantBuffer2D(ID3D11Buffer** buffer, const float parallax, const float aspectRatio, const float scale, const float brightness, const float use_3D);
 	void InitVSConstantBufferHyperspace(ID3D11Buffer ** buffer, const ShadertoyCBuffer * psConstants);
 	void InitVSConstantOPTMeshTransform(ID3D11Buffer ** buffer, const OPTMeshTransformCBuffer *vsConstants);
@@ -294,6 +296,9 @@ public:
 	ComPtr<ID3D11Texture2D> _emittersBuf;
 	ComPtr<ID3D11Texture2D> _emitterGIBuf;
 	ComPtr<ID3D11Texture2D> _emitterGIDenoisedBuf;
+	// The indirect light's temporal filter: its history, ping-pong (GITemporalCommon.h), at half
+	// the size: rgb = light (debug colors in step 0), a = the depth it was computed at
+	ComPtr<ID3D11Texture2D> _giHistoryBuf[4]; // GI temporal filter: [0..1] the bounce light's ping-pong, [2..3] the emitters'
 	// The positions and normals of the indirect light's passes, with mips (GIGeomMipsCommon.h):
 	// the GI filters read them, and so does the emitters' gather (pbr_gi_emitter_mips). Half
 	// the size, rounded up so every level holds its used part. _giGeomMipsSRV sees all the
@@ -394,6 +399,7 @@ public:
 	ComPtr<ID3D11RenderTargetView> _emittersRTV;
 	ComPtr<ID3D11RenderTargetView> _emitterGIRTV;
 	ComPtr<ID3D11RenderTargetView> _emitterGIDenoisedRTV;
+	ComPtr<ID3D11RenderTargetView> _giHistoryRTV[4];
 	ComPtr<ID3D11RenderTargetView> _gtaoDenoisedRTV;
 	ComPtr<ID3D11RenderTargetView> _gtaoCoarseRTV;
 	// Shading System
@@ -445,6 +451,7 @@ public:
 	ComPtr<ID3D11ShaderResourceView> _emittersSRV;
 	ComPtr<ID3D11ShaderResourceView> _emitterGISRV;
 	ComPtr<ID3D11ShaderResourceView> _emitterGIDenoisedSRV;
+	ComPtr<ID3D11ShaderResourceView> _giHistorySRV[4];
 	ComPtr<ID3D11ShaderResourceView> _gtaoDenoisedSRV;
 	ComPtr<ID3D11ShaderResourceView> _gtaoCoarseSRV;
 	ComPtr<ID3D11ShaderResourceView> _ssaoBufSRV_R;   // SRV for ssaoBuf
@@ -518,9 +525,9 @@ public:
 	ComPtr<ID3D11PixelShader> _ssdoAddPS_VR;
 	ComPtr<ID3D11PixelShader> _pbrAddPS;
 	ComPtr<ID3D11PixelShader> _pbrAddPS_VR;
-	ComPtr<ID3D11PixelShader> _pbrAddV2PS;    // ssao_type = PBR
-	ComPtr<ID3D11PixelShader> _pbrAddV2PS_VR; // ssao_type = PBR
-	ComPtr<ID3D11PixelShader> _gtaoPS;              // GTAO, ssao_type = PBR
+	ComPtr<ID3D11PixelShader> _pbrAddV2PS;    // ssao_type = PBR_GI
+	ComPtr<ID3D11PixelShader> _pbrAddV2PS_VR; // ssao_type = PBR_GI
+	ComPtr<ID3D11PixelShader> _gtaoPS;              // GTAO, ssao_type = PBR_GI
 	ComPtr<ID3D11PixelShader> _gtaoPS_VR;
 	ComPtr<ID3D11PixelShader> _gtaoBitmaskPS;       // GTAO with bitmask AO (pbr_gtao_bitmask_ao)
 	ComPtr<ID3D11PixelShader> _gtaoBitmaskPS_VR;
@@ -530,6 +537,8 @@ public:
 	ComPtr<ID3D11PixelShader> _giBounceLightPS_VR;
 	ComPtr<ID3D11PixelShader> _gtaoGIPS;            // GTAO with the indirect light's gather (SM 5.0,
 	ComPtr<ID3D11PixelShader> _gtaoGIPS_VR;         // only created with feature level 11)
+	ComPtr<ID3D11PixelShader> _giTemporalPS;        // The indirect light's temporal filter (SM 5.0,
+	ComPtr<ID3D11PixelShader> _giTemporalPS_VR;     // only created with feature level 11)
 	ComPtr<ID3D11PixelShader> _giDenoisePS;         // Indirect light: the denoise filter
 	ComPtr<ID3D11PixelShader> _giDenoisePS_VR;
 	ComPtr<ID3D11PixelShader> _giBlurPS;            // Indirect light: the wider filter (pbr_gi_blur_radius)
@@ -626,6 +635,9 @@ public:
 	ComPtr<ID3D11PixelShader> _levelsPS;
 	ComPtr<ID3D11PixelShader> _rtShadowMaskPS;
 	ComPtr<ID3D11PixelShader> _rtShadowMaskPS_VR;
+	// TEMPORARY diagnostics (Ctrl+Alt+T): the mask without the traversal, and the heat map's
+	ComPtr<ID3D11PixelShader> _rtShadowMaskDiagNoTracePS;
+	ComPtr<ID3D11PixelShader> _rtShadowMaskDiagHeatPS;
 	ComPtr<ID3D11PixelShader> _rtSoftShadowFilterPS;
 	ComPtr<ID3D11PixelShader> _rtSoftShadowFilterPS_VR;
 
@@ -635,6 +647,7 @@ public:
 	ComPtr<ID3D11Buffer> _VSMatrixBuffer;
 	ComPtr<ID3D11Buffer> _shadingSysBuffer;
 	ComPtr<ID3D11Buffer> _gtaoConstantBuffer;
+	ComPtr<ID3D11Buffer> _giTemporalConstantBuffer;
 	ComPtr<ID3D11Buffer> _PSConstantBuffer;
 	ComPtr<ID3D11Buffer> _PSConstantBufferDC;
 	ComPtr<ID3D11Buffer> _barrelConstantBuffer;
@@ -694,6 +707,14 @@ public:
 	UINT _backbufferWidth;
 	UINT _backbufferHeight;
 	DXGI_RATIONAL _refreshRate;
+	// True when the swap chain allows tearing (AllowTearing in ddraw.cfg, if the system supports it)
+	bool _tearingActive = false;
+	// The flags for _swapChain->Present(syncInterval, ...): with tearing, the frames aren't paced by
+	// the compositor when VSync is off (syncInterval 0)
+	UINT GetPresentFlags(UINT syncInterval) const
+	{
+		return (_tearingActive && syncInterval == 0) ? DXGI_PRESENT_ALLOW_TEARING : 0;
+	}
 	bool _are16BppTexturesSupported;
 	bool _use16BppMainDisplayTexture;
 	DWORD _mainDisplayTextureBpp;

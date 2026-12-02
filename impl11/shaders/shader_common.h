@@ -85,6 +85,9 @@ OPTMeshTransformCBuffer       : register(b8)
 // flags
 #define SPECIAL_CONTROL_BLAST_MARK   0x100 // Set when the current texture is a blast mark
 #define SPECIAL_CONTROL_LINEAR_BLOOM 0x200 // Set when linear bloom is enabled
+// Set with SPECIAL_CONTROL_GRAYSCALE (Ctrl+W, OnlyGrayscale), for the shaders whose exclusive mask
+// is something else: the animated textures set theirs (BLACK_TO_ALPHA, ALPHA_IS_BLOOM_MASK, 0)
+#define SPECIAL_CONTROL_GRAYSCALE_BIT 0x400
 // New flag should start at 0x200 and take one bit. So they would be 0x200, 0x400, 0x800, etc.
 
 // Register slot for the metric reconstruction constant buffer

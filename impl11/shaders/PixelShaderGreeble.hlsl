@@ -249,6 +249,11 @@ PixelShaderOutput main(PixelShaderInput input)
 	else
 		output.color = GreebleColor;
 
+	// Grayscale (Ctrl+W), like XwaD3dPixelShader: the opaque parts lose their color; the light
+	// texture below still applies
+	if ((special_control & SPECIAL_CONTROL_GRAYSCALE_BIT) != 0 && alpha >= 0.95)
+		output.color.rgb = float3(0.7, 0.7, 0.7);
+
 	// In the D3dRendererHook, lightmaps and regular textures are rendered on the same draw call.
 	// Here's the case where a lightmap has been provided:
 	if (renderTypeIllum == 1)

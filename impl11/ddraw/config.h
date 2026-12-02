@@ -16,6 +16,9 @@ public:
 	bool AnisotropicFilteringEnabled;
 	bool VSyncEnabled;
 	bool VSyncEnabledInHangar;
+	int FrameProfilerMode; // EnableFrameProfiler: 0 off, 1 normal, 2 precise
+	bool ShowFPS; // ShowFPS: the frame rate on the screen
+	bool AllowTearing;
 	bool WireframeFillMode;
 	int JoystickEmul;
 	bool SwapJoystickXZAxes;

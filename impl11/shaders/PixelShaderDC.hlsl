@@ -198,7 +198,11 @@ PixelShaderOutput main(PixelShaderInput input)
 			// Display the dynamic cockpit element only where the texture cover is transparent:
 			// In 32-bit mode, the cover textures appear brighter, we should probably dim them,
 			// that's what the brightness setting below is for:
-			coverColor = lerp(hud_texelColor, brightness * coverColor, coverAlpha);
+			// Grayscale (Ctrl+W): the cover texture loses its color, like XwaD3dPixelShader; the
+			// DC contents and the bright (emissive) parts above keep theirs, like the light textures
+			const float4 cover = (special_control & SPECIAL_CONTROL_GRAYSCALE_BIT) != 0 ?
+				float4(0.7, 0.7, 0.7, coverColor.a) : brightness * coverColor;
+			coverColor = lerp(hud_texelColor, cover, coverAlpha);
 			output.bloom = lerp(0.0, output.bloom, coverAlpha);
 			// The diffuse value will be 1 (shadeless) wherever the cover texture is transparent:
 			//diffuse = lerp(1.0, diffuse, coverAlpha);

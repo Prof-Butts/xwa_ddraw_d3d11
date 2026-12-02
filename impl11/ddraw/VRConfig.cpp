@@ -208,9 +208,10 @@ bool g_bKeepMouseInsideWindow = false;
 // SSAO
 float g_fMoireOffsetDir = 0.02f, g_fMoireOffsetInd = 0.1f;
 SSAOTypeEnum g_SSAO_Type = SSO_AMBIENT;
-// When g_SSAO_Type is SSO_PBR, this selects the new PBR shading (ssao_type = PBR) instead of
-// the legacy one. Ctrl+Alt+M switches between them.
-bool g_bPBRShadingV2 = false;
+// When g_SSAO_Type is SSO_PBR, this selects the new PBR shading (ssao_type = PBR_GI) instead of
+// the legacy one. Ctrl+Alt+M switches between them. It's the default when SSAO.cfg has no
+// ssao_type; any other ssao_type selects the legacy one (RT forces SSO_PBR).
+bool g_bPBRShadingV2 = true;
 float g_fPBRExposure = 1.5f;
 float g_fPBRMinAlbedo = 0.04f;
 Vector3 g_PBRAmbientColor = Vector3(1.0f, 1.0f, 1.0f);
@@ -249,8 +250,9 @@ bool g_bPBRGIEnabled = true;
 int g_iPBRGIDebug = 0;
 float g_fPBRGIThickness = 0.1f;
 float g_fPBRGIRadius = 250.0f, g_fPBRGIMaxRadius = 0.25f;
-float g_fPBRGIIntensity = 25.0f;
+float g_fPBRGIIntensity = 20.0f;
 float g_fPBRGIEmitterBoost = 80.0f;
+float g_fPBRGILavaIntensity = 10.0f;
 int g_iPBRGIBlurRadius = 8;
 bool g_bPBRGIEmitters = true;
 // Ctrl+Alt+I: false turns the emitters' indirect light off, in either path (their own pass, or
@@ -260,8 +262,18 @@ int g_iPBRGIEmitterScale = 2, g_iPBRGIEmitterSlices = 2, g_iPBRGIEmitterSteps = 
 bool g_bPBRGIEmitterMips = true;
 float g_fPBRGIEmitterMipOffset = 3.3f;
 bool g_bPBRGIMips = true;
+// The indirect light's temporal filter (pbr_gi_temporal, pbr_gi_temporal_weight)
+bool g_bPBRGITemporal = true;
+float g_fPBRGITemporalWeight = 0.9f;
+// The emitters' indirect light's temporal filter (pbr_gi_emitter_temporal, pbr_gi_emitter_temporal_weight)
+bool g_bPBRGIEmitterTemporal = true;
+float g_fPBRGIEmitterTemporalWeight = 0.9f;
+// The GI bounce light reads the filtered (soft) RT shadow mask, else the raw one (pbr_gi_filtered_shadows)
+bool g_bPBRGIFilteredShadows = true;
+// TEMPORARY (Ctrl+Alt+T): the RT shadow mask diagnostics: 0 off, 1 no BVH traversal, 2 the heat map
+int g_iRTDiagMode = 0;
 // How much the albedo and the metallicity apply to the indirect light (1: physically correct)
-float g_fPBRGIAlbedo = 1.0f, g_fPBRGIMetallicity = 1.0f;
+float g_fPBRGIAlbedo = 0.8f, g_fPBRGIMetallicity = 0.0f;
 float g_fPBRGIMipOffset = 3.3f;
 float g_fPBRGIEmitterRadius = 5.0f, g_fPBRGIEmitterMaxRadius = 0.15f;
 int g_iPBRGISlices = 3, g_iPBRGISteps = 6;
@@ -2344,8 +2356,9 @@ bool LoadSSAOParams() {
 	g_SSAO_PSCBuffer.debug = 0;
 	g_SSAO_PSCBuffer.moire_scale = 0.5f; // Previous: 0.1f
 	g_fSSAOAlphaOfs = 0.5;
+	// Without ssao_type, the new PBR shading (like ssao_type = PBR_GI)
 	g_SSAO_Type = SSO_PBR;
-	g_bPBRShadingV2 = false;
+	g_bPBRShadingV2 = true;
 	g_fPBRExposure = 1.5f;
 	g_fPBRMinAlbedo = 0.04f;
 	g_PBRAmbientColor = Vector3(1.0f, 1.0f, 1.0f);
@@ -2385,8 +2398,9 @@ bool LoadSSAOParams() {
 	g_fPBRGIThickness = 0.1f;
 	g_fPBRGIRadius = 250.0f;
 	g_fPBRGIMaxRadius = 0.25f;
-	g_fPBRGIIntensity = 25.0f;
+	g_fPBRGIIntensity = 20.0f;
 	g_fPBRGIEmitterBoost = 80.0f;
+	g_fPBRGILavaIntensity = 10.0f;
 	g_iPBRGIBlurRadius = 8;
 	g_bPBRGIEmitters = true;
 	g_iPBRGIEmitterScale = 2;
@@ -2397,8 +2411,13 @@ bool LoadSSAOParams() {
 	g_fPBRGIEmitterMipOffset = 3.3f;
 	g_bPBRGIMips = true;
 	g_fPBRGIMipOffset = 3.3f;
-	g_fPBRGIAlbedo = 1.0f;
-	g_fPBRGIMetallicity = 1.0f;
+	g_bPBRGITemporal = true;
+	g_fPBRGITemporalWeight = 0.9f;
+	g_bPBRGIEmitterTemporal = true;
+	g_fPBRGIEmitterTemporalWeight = 0.9f;
+	g_bPBRGIFilteredShadows = true;
+	g_fPBRGIAlbedo = 0.8f;
+	g_fPBRGIMetallicity = 0.0f;
 	g_fPBRGIEmitterRadius = 5.0f;
 	g_fPBRGIEmitterMaxRadius = 0.15f;
 	g_iPBRGISlices = 3;
@@ -2454,7 +2473,7 @@ bool LoadSSAOParams() {
 	g_ShadingSys_PSBuffer.HDR_white_point = g_fHDRWhitePoint;
 	g_fGlobalAmbient = 0.005f;
 	g_fHangarAmbient = 0.05f;
-	g_fPBRAmbient = 0.2f;
+	g_fPBRAmbient = 0.1f;
 	g_fPBRHangarAmbient = 0.2f;
 	g_fPBRLightsIntensity = 2.0f;
 	g_fPBRLaserLightIntensity = 5.0f;
@@ -2512,6 +2531,9 @@ bool LoadSSAOParams() {
 			}
 
 			else if (_stricmp(param, "ssao_type") == 0) {
+				// Only PBR_GI selects the new PBR shading. With the other values, RT (which
+				// forces SSO_PBR) keeps using the legacy one, as before.
+				g_bPBRShadingV2 = false;
 				if (_stricmp(svalue, "ambient") == 0)
 					g_SSAO_Type = SSO_AMBIENT;
 				else if (_stricmp(svalue, "directional") == 0)
@@ -2532,6 +2554,13 @@ bool LoadSSAOParams() {
 					}
 				}
 				else if (_stricmp(svalue, "PBR") == 0)
+				{
+					// The legacy PBR shading
+					g_SSAO_Type = SSO_PBR;
+					g_bPBRShadingV2 = false;
+					SetHDRState(true);
+				}
+				else if (_stricmp(svalue, "PBR_GI") == 0)
 				{
 					// The new PBR shading. raytracing_enabled also sets SSO_PBR, but it doesn't
 					// change g_bPBRShadingV2, so this setting is kept when RT is enabled.
@@ -2679,6 +2708,9 @@ bool LoadSSAOParams() {
 			else if (_stricmp(param, "pbr_gi_emitter_boost") == 0) {
 				g_fPBRGIEmitterBoost = max(0.0f, fValue);
 			}
+			else if (_stricmp(param, "pbr_gi_lava_intensity") == 0) {
+				g_fPBRGILavaIntensity = max(0.0f, fValue);
+			}
 			else if (_stricmp(param, "pbr_gi_blur_radius") == 0) {
 				g_iPBRGIBlurRadius = max(0, min(16, (int)fValue));
 			}
@@ -2712,6 +2744,21 @@ bool LoadSSAOParams() {
 			}
 			else if (_stricmp(param, "pbr_gi_mips") == 0) {
 				g_bPBRGIMips = (bool)fValue;
+			}
+			else if (_stricmp(param, "pbr_gi_temporal") == 0) {
+				g_bPBRGITemporal = (bool)fValue;
+			}
+			else if (_stricmp(param, "pbr_gi_temporal_weight") == 0) {
+				g_fPBRGITemporalWeight = max(0.0f, min(0.98f, fValue));
+			}
+			else if (_stricmp(param, "pbr_gi_emitter_temporal") == 0) {
+				g_bPBRGIEmitterTemporal = (bool)fValue;
+			}
+			else if (_stricmp(param, "pbr_gi_emitter_temporal_weight") == 0) {
+				g_fPBRGIEmitterTemporalWeight = max(0.0f, min(0.98f, fValue));
+			}
+			else if (_stricmp(param, "pbr_gi_filtered_shadows") == 0) {
+				g_bPBRGIFilteredShadows = (bool)fValue;
 			}
 			else if (_stricmp(param, "pbr_gi_mip_offset") == 0) {
 				g_fPBRGIMipOffset = max(0.0f, min(8.0f, fValue));
@@ -2785,7 +2832,9 @@ bool LoadSSAOParams() {
 				g_RTConstantsBuffer.RTEnableSoftShadows = g_bRTEnableSoftShadows;
 			}
 			if (_stricmp(param, "raytracing_shadow_mask_size_factor") == 0) {
-				g_RTConstantsBuffer.RTShadowMaskSizeFactor = (int)fValue;
+				// At least 2: the soft-shadow filter's taps are 1 texel apart, which at full
+				// resolution (1) is too narrow (RTSoftShadowFilterCommon.h)
+				g_RTConstantsBuffer.RTShadowMaskSizeFactor = max(2, (int)fValue);
 			}
 			if (_stricmp(param, "raytracing_soft_shadow_sharpness") == 0) {
 				// 0.01 --> Soft

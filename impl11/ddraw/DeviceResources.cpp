@@ -7,6 +7,7 @@
 
 #include "common.h"
 #include "DeviceResources.h"
+#include "FrameProfiler.h"
 #include "XwaD3dRendererHook.h"
 #include "XwaConcourseHook.h"
 
@@ -98,6 +99,8 @@
 #include "../Debug/LevelsPS.h"
 #include "../Debug/RTShadowMaskPS.h"
 #include "../Debug/RTShadowMaskPS_VR.h"
+#include "../Debug/RTShadowMaskDiagNoTracePS.h"
+#include "../Debug/RTShadowMaskDiagHeatPS.h"
 #include "../Debug/RTSoftShadowFilter.h"
 #include "../Debug/RTSoftShadowFilter_VR.h"
 #include "../Debug/PBRAdd.h"
@@ -110,6 +113,8 @@
 #include "../Debug/GIBounceLightVR.h"
 #include "../Debug/GTAOGI.h"
 #include "../Debug/GTAOGIVR.h"
+#include "../Debug/GITemporal.h"
+#include "../Debug/GITemporalVR.h"
 #include "../Debug/GTAOBitmask.h"
 #include "../Debug/GTAOBitmaskVR.h"
 #include "../Debug/GIDenoise.h"
@@ -208,6 +213,8 @@
 #include "../Release/LevelsPS.h"
 #include "../Release/RTShadowMaskPS.h"
 #include "../Release/RTShadowMaskPS_VR.h"
+#include "../Release/RTShadowMaskDiagNoTracePS.h"
+#include "../Release/RTShadowMaskDiagHeatPS.h"
 #include "../Release/RTSoftShadowFilter.h"
 #include "../Release/RTSoftShadowFilter_VR.h"
 #include "../Release/PBRAdd.h"
@@ -220,6 +227,8 @@
 #include "../Release/GIBounceLightVR.h"
 #include "../Release/GTAOGI.h"
 #include "../Release/GTAOGIVR.h"
+#include "../Release/GITemporal.h"
+#include "../Release/GITemporalVR.h"
 #include "../Release/GTAOBitmask.h"
 #include "../Release/GTAOBitmaskVR.h"
 #include "../Release/GIDenoise.h"
@@ -2045,6 +2054,12 @@ HRESULT DeviceResources::OnSizeChanged(HWND hWnd, DWORD dwWidth, DWORD dwHeight)
 		this->_emitterGIDenoisedBuf.Release();
 		this->_emitterGIDenoisedRTV.Release();
 		this->_emitterGIDenoisedSRV.Release();
+		for (int i = 0; i < 4; i++)
+		{
+			this->_giHistoryBuf[i].Release();
+			this->_giHistoryRTV[i].Release();
+			this->_giHistorySRV[i].Release();
+		}
 		this->_giGeomMipsBuf.Release();
 		this->_giGeomMipsSRV.Release();
 		for (int i = 0; i < GI_GEOM_MIP_LEVELS; i++) {
@@ -2219,9 +2234,39 @@ HRESULT DeviceResources::OnSizeChanged(HWND hWnd, DWORD dwWidth, DWORD dwHeight)
 			ComPtr<IDXGIFactory> dxgiFactory;
 			hr = dxgiAdapter->GetParent(IID_PPV_ARGS(&dxgiFactory));
 
+			// AllowTearing (ddraw.cfg): a flip-model swap chain that's allowed to tear, so that with
+			// VSync off the frames aren't paced by the compositor (the game always runs in a window).
+			// Not in 3D Vision's exclusive fullscreen, where tearing isn't allowed.
+			this->_tearingActive = false;
+			DXGI_SWAP_CHAIN_DESC regularSd = sd;
+			if (SUCCEEDED(hr) && g_config.AllowTearing && !(g_b3DVisionEnabled && g_b3DVisionForceFullScreen))
+			{
+				ComPtr<IDXGIFactory5> dxgiFactory5;
+				BOOL allowTearing = FALSE;
+				if (SUCCEEDED(dxgiFactory.As(&dxgiFactory5)) &&
+					SUCCEEDED(dxgiFactory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing, sizeof(allowTearing))) &&
+					allowTearing)
+				{
+					sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+					sd.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+					this->_tearingActive = true;
+				}
+				else
+					log_debug("[DBG] AllowTearing: tearing isn't supported here, using the regular swap chain");
+			}
+
 			if (SUCCEEDED(hr))
 			{
 				hr = dxgiFactory->CreateSwapChain(this->_d3dDevice, &sd, &this->_swapChain);
+				if (FAILED(hr) && this->_tearingActive)
+				{
+					log_debug("[DBG] AllowTearing: the flip-model swap chain failed (0x%x), using the regular one", hr);
+					this->_tearingActive = false;
+					sd = regularSd;
+					hr = dxgiFactory->CreateSwapChain(this->_d3dDevice, &sd, &this->_swapChain);
+				}
+				if (SUCCEEDED(hr) && this->_tearingActive)
+					log_debug("[DBG] AllowTearing: flip-model swap chain with tearing");
 			}
 			
 			if (SUCCEEDED(hr))
@@ -3113,7 +3158,7 @@ HRESULT DeviceResources::OnSizeChanged(HWND hWnd, DWORD dwWidth, DWORD dwHeight)
 					goto out;
 				}
 
-				// GTAO (ssao_type = PBR): bent normal + AO, before and after the denoise pass
+				// GTAO (ssao_type = PBR_GI): bent normal + AO, before and after the denoise pass
 				desc.Format = HDR_FORMAT;
 				step = "_gtaoBuf";
 				hr = this->_d3dDevice->CreateTexture2D(&desc, nullptr, &this->_gtaoBuf);
@@ -3180,6 +3225,26 @@ HRESULT DeviceResources::OnSizeChanged(HWND hWnd, DWORD dwWidth, DWORD dwHeight)
 					if (SUCCEEDED(hr)) {
 						step = "_emitterGIDenoisedBuf";
 						hr = this->_d3dDevice->CreateTexture2D(&desc, nullptr, &this->_emitterGIDenoisedBuf);
+					}
+					desc.Width = oldW;
+					desc.Height = oldH;
+					if (FAILED(hr)) {
+						log_err("dwWidth, Height: %u, %u\n", dwWidth, dwHeight);
+						log_err_desc(step, hWnd, hr, desc);
+						goto out;
+					}
+				}
+
+				// The indirect light's temporal filter: its histories (ping-pong; the bounce light's,
+				// then the emitters'), at half the size (rounded up), like the emitters' buffers
+				{
+					const UINT oldW = desc.Width, oldH = desc.Height;
+					desc.Width = (desc.Width + 1) / 2;
+					desc.Height = (desc.Height + 1) / 2;
+					for (int i = 0; i < 4 && SUCCEEDED(hr); i++)
+					{
+						step = "_giHistoryBuf";
+						hr = this->_d3dDevice->CreateTexture2D(&desc, nullptr, &this->_giHistoryBuf[i]);
 					}
 					desc.Width = oldW;
 					desc.Height = oldH;
@@ -3690,6 +3755,17 @@ HRESULT DeviceResources::OnSizeChanged(HWND hWnd, DWORD dwWidth, DWORD dwHeight)
 					goto out;
 				}
 
+				for (int i = 0; i < 4; i++)
+				{
+					step = "_giHistorySRV";
+					hr = this->_d3dDevice->CreateShaderResourceView(this->_giHistoryBuf[i], &shaderResourceViewDesc, &this->_giHistorySRV[i]);
+					if (FAILED(hr)) {
+						log_err("dwWidth, Height: %u, %u\n", dwWidth, dwHeight);
+						log_shaderres_view(step, hWnd, hr, shaderResourceViewDesc);
+						goto out;
+					}
+				}
+
 				step = "_giDenoisedSRV";
 				hr = this->_d3dDevice->CreateShaderResourceView(this->_giDenoisedBuf, &shaderResourceViewDesc, &this->_giDenoisedSRV);
 				if (FAILED(hr)) {
@@ -4116,6 +4192,13 @@ HRESULT DeviceResources::OnSizeChanged(HWND hWnd, DWORD dwWidth, DWORD dwHeight)
 			step = "_giRTV";
 			hr = this->_d3dDevice->CreateRenderTargetView(this->_giBuf, &GetRtvDesc(false, g_bUseSteamVR, HDR_FORMAT), &this->_giRTV);
 			if (FAILED(hr)) goto out;
+
+			for (int i = 0; i < 4; i++)
+			{
+				step = "_giHistoryRTV";
+				hr = this->_d3dDevice->CreateRenderTargetView(this->_giHistoryBuf[i], &GetRtvDesc(false, g_bUseSteamVR, HDR_FORMAT), &this->_giHistoryRTV[i]);
+				if (FAILED(hr)) goto out;
+			}
 
 			step = "_giDenoisedRTV";
 			hr = this->_d3dDevice->CreateRenderTargetView(this->_giDenoisedBuf, &GetRtvDesc(false, g_bUseSteamVR, HDR_FORMAT), &this->_giDenoisedRTV);
@@ -4726,6 +4809,9 @@ HRESULT DeviceResources::LoadMainResources()
 				FAILED(hr = this->_d3dDevice->CreatePixelShader(g_GTAOGIVR, sizeof(g_GTAOGIVR), nullptr, &_gtaoGIPS_VR)))
 				return hr;
 			if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+				FAILED(hr = this->_d3dDevice->CreatePixelShader(g_GITemporalVR, sizeof(g_GITemporalVR), nullptr, &_giTemporalPS_VR)))
+				return hr;
+			if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 				FAILED(hr = this->_d3dDevice->CreatePixelShader(g_GIGeomMipsVR, sizeof(g_GIGeomMipsVR), nullptr, &_giGeomMipsPS_VR)))
 				return hr;
 		}
@@ -4780,6 +4866,9 @@ HRESULT DeviceResources::LoadMainResources()
 			// Shader model 5.0: only with feature level 11. Without it, the indirect light stays off.
 			if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 				FAILED(hr = this->_d3dDevice->CreatePixelShader(g_GTAOGI, sizeof(g_GTAOGI), nullptr, &_gtaoGIPS)))
+				return hr;
+			if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+				FAILED(hr = this->_d3dDevice->CreatePixelShader(g_GITemporal, sizeof(g_GITemporal), nullptr, &_giTemporalPS)))
 				return hr;
 			if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 				FAILED(hr = this->_d3dDevice->CreatePixelShader(g_GIGeomMips, sizeof(g_GIGeomMips), nullptr, &_giGeomMipsPS)))
@@ -5133,6 +5222,13 @@ HRESULT DeviceResources::LoadResources()
 		if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_RTShadowMaskPS, sizeof(g_RTShadowMaskPS), nullptr, &_rtShadowMaskPS)))
 			return hr;
 
+		// TEMPORARY diagnostics (Ctrl+Alt+T)
+		if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_RTShadowMaskDiagNoTracePS, sizeof(g_RTShadowMaskDiagNoTracePS), nullptr, &_rtShadowMaskDiagNoTracePS)))
+			return hr;
+
+		if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_RTShadowMaskDiagHeatPS, sizeof(g_RTShadowMaskDiagHeatPS), nullptr, &_rtShadowMaskDiagHeatPS)))
+			return hr;
+
 		if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_RTSoftShadowFilter, sizeof(g_RTSoftShadowFilter), nullptr, &_rtSoftShadowFilterPS)))
 			return hr;
 
@@ -5257,6 +5353,9 @@ HRESULT DeviceResources::LoadResources()
 				FAILED(hr = this->_d3dDevice->CreatePixelShader(g_GTAOGIVR, sizeof(g_GTAOGIVR), nullptr, &_gtaoGIPS_VR)))
 				return hr;
 			if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+				FAILED(hr = this->_d3dDevice->CreatePixelShader(g_GITemporalVR, sizeof(g_GITemporalVR), nullptr, &_giTemporalPS_VR)))
+				return hr;
+			if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 				FAILED(hr = this->_d3dDevice->CreatePixelShader(g_GIGeomMipsVR, sizeof(g_GIGeomMipsVR), nullptr, &_giGeomMipsPS_VR)))
 				return hr;
 		}
@@ -5311,6 +5410,9 @@ HRESULT DeviceResources::LoadResources()
 			// Shader model 5.0: only with feature level 11. Without it, the indirect light stays off.
 			if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 				FAILED(hr = this->_d3dDevice->CreatePixelShader(g_GTAOGI, sizeof(g_GTAOGI), nullptr, &_gtaoGIPS)))
+				return hr;
+			if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+				FAILED(hr = this->_d3dDevice->CreatePixelShader(g_GITemporal, sizeof(g_GITemporal), nullptr, &_giTemporalPS)))
 				return hr;
 			if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 				FAILED(hr = this->_d3dDevice->CreatePixelShader(g_GIGeomMips, sizeof(g_GIGeomMips), nullptr, &_giGeomMipsPS)))
@@ -5478,10 +5580,16 @@ HRESULT DeviceResources::LoadResources()
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_shadingSysBuffer)))
 		return hr;
 
-	// GTAO constant buffer (ssao_type = PBR)
-	constantBufferDesc.ByteWidth = 96;
-	static_assert(sizeof(GTAOCBuffer) == 96, "sizeof(GTAOCBuffer) must be 96");
+	// GTAO constant buffer (ssao_type = PBR_GI)
+	constantBufferDesc.ByteWidth = 112;
+	static_assert(sizeof(GTAOCBuffer) == 112, "sizeof(GTAOCBuffer) must be 112");
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_gtaoConstantBuffer)))
+		return hr;
+
+	// The indirect light's temporal filter
+	constantBufferDesc.ByteWidth = 512;
+	static_assert(sizeof(GITemporalCBuffer) == 512, "sizeof(GITemporalCBuffer) must be 512");
+	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_giTemporalConstantBuffer)))
 		return hr;
 
 	// Create the constant buffer for the main pixel shader
@@ -5771,6 +5879,12 @@ void DeviceResources::InitPSConstantBufferGTAO(const GTAOCBuffer* psCBuffer)
 {
 	this->_d3dDeviceContext->UpdateSubresource(this->_gtaoConstantBuffer.Get(), 0, nullptr, psCBuffer, 0, 0);
 	this->_d3dDeviceContext->PSSetConstantBuffers(12, 1, this->_gtaoConstantBuffer.GetAddressOf());
+}
+
+void DeviceResources::InitPSConstantBufferGITemporal(const GITemporalCBuffer* psCBuffer)
+{
+	this->_d3dDeviceContext->UpdateSubresource(this->_giTemporalConstantBuffer.Get(), 0, nullptr, psCBuffer, 0, 0);
+	this->_d3dDeviceContext->PSSetConstantBuffers(13, 1, this->_giTemporalConstantBuffer.GetAddressOf());
 }
 
 void DeviceResources::InitVSConstantBuffer2D(ID3D11Buffer** buffer, const float parallax,
@@ -6860,8 +6974,12 @@ bool DeviceResources::IsTextureFormatSupported(DXGI_FORMAT format)
 	return (formatSupport & expected) == expected;
 }
 
+FrameProfiler g_FrameProfiler;
+
 bool DeviceResources::BeginAnnotatedEvent(_In_ LPCWSTR Name)
 {
+	// The frame profiler times every annotated event (EnableFrameProfiler, Ctrl+Alt+Y)
+	g_FrameProfiler.BeginEvent(_d3dDevice, _d3dDeviceContext, Name);
 	if (_d3dAnnotation != nullptr)
 	{
 		_d3dAnnotation->BeginEvent(Name);
@@ -6873,6 +6991,7 @@ bool DeviceResources::BeginAnnotatedEvent(_In_ LPCWSTR Name)
 
 bool DeviceResources::EndAnnotatedEvent()
 {
+	g_FrameProfiler.EndEvent(_d3dDeviceContext);
 	if (_d3dAnnotation != nullptr)
 	{
 		_d3dAnnotation->EndEvent();

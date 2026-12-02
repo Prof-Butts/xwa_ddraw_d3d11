@@ -2,6 +2,7 @@
 // Licensed under the MIT license. See LICENSE.txt
 // Extended for VR by Leo Reyes (c) 2019
 #include "common.h"
+#include "FrameProfiler.h"
 #include <ScreenGrab.h>
 #include <wincodec.h>
 
@@ -30,6 +31,9 @@
 #include "EffectsRenderer.h"
 #include "LBVH.h"
 #include "GPUTimer.h"
+#include "GIMotion.h"
+#include <algorithm>
+#include <DirectXPackedVector.h>
 
 extern D3dRenderer* g_current_renderer;
 extern LBVH* g_ACTLASTree;
@@ -2485,7 +2489,7 @@ static Vector4 GetXwaLightDir(int idx)
 		0.0f);
 }
 
-// True when the deferred pass uses the new PBR shading (ssao_type = PBR). It reads the
+// True when the deferred pass uses the new PBR shading (ssao_type = PBR_GI). It reads the
 // pbr_* versions of ambient, hangar_ambient, HDR_lights_intensity and laser_light_intensity.
 // The headlights have their own pass, which keeps using the original settings.
 static bool IsPBRShadingV2Active()
@@ -3077,6 +3081,8 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 	g_ShadingSys_PSBuffer.gtao_scale = g_bGTAOHalfRes ? 2.0f : 1.0f;
 	g_ShadingSys_PSBuffer.gtao_coarse_enabled = (g_ShadingSys_PSBuffer.gtao_enabled > 0.5f && g_bGTAOCoarse) ? 1.0f : 0.0f;
 	g_ShadingSys_PSBuffer.gtao_debug = (float)g_iGTAODebug;
+	// TEMPORARY (Ctrl+Alt+T): the RT shadow mask's heat map (non-VR only)
+	g_ShadingSys_PSBuffer.rt_debug = (g_iRTDiagMode == 2 && !g_bUseSteamVR && g_bRTEnabled) ? 1.0f : 0.0f;
 	g_ShadingSys_PSBuffer.gtao_multibounce = g_bGTAOMultiBounce ? g_fGTAOMultiBounce : 0.0f;
 	g_ShadingSys_PSBuffer.gtao_light_occlusion = g_fGTAOLightOcclusion;
 	g_ShadingSys_PSBuffer.gtao_cone_spec_occlusion = g_bGTAOConeSpecOcclusion ? 1.0f : 0.0f;
@@ -3093,6 +3099,7 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 	// Ctrl+Alt+I turns the emitters' light off: no boost (no light in the bounced light's pass
 	// either), and no pass of their own
 	g_ShadingSys_PSBuffer.gi_emitter_boost = g_bPBRGIEmittersOn ? g_fPBRGIEmitterBoost : 0.0f;
+	g_ShadingSys_PSBuffer.gi_lava_intensity = g_fPBRGILavaIntensity;
 	g_ShadingSys_PSBuffer.gi_emitters = (g_bPBRGIEmitters && g_bPBRGIEmittersOn) ? 1.0f : 0.0f;
 	g_ShadingSys_PSBuffer.gi_albedo = g_fPBRGIAlbedo;
 	g_ShadingSys_PSBuffer.gi_metallicity = g_fPBRGIMetallicity;
@@ -3933,6 +3940,175 @@ static bool IsGTAOActive()
 // mips, it reads its distant samples' positions and normals from _giGeomMipsSRV (built by
 // BuildGIGeomMips()), samples closer than 2^mipOffset half-resolution pixels excepted; with
 // lightMips too, their light from the source's mips.
+// The indirect light's temporal filter (GITemporalCommon.h, GIMotion.h), between the gather and
+// its filters (RenderGTAO()): it blends this frame's gathered light with last frame's result for
+// the same surfaces, found with the candidate motions. One for each GI chain, with its own
+// history and settings: the bounce light's (pbr_gi_temporal, pbr_gi_temporal_weight) and the
+// emitters' (pbr_gi_emitter_temporal, pbr_gi_emitter_temporal_weight).
+// It writes this frame's history buffer (ping-pong; rgb = the light, a = 1 + its depth, see
+// GITemporalCommon.h) from the positions, last frame's history and this frame's light, and
+// returns it: the filters read it instead of the gathered light. pbr_gi_debug = 7 and 8 show
+// the bounce light's validation views instead.
+enum GITemporalChain
+{
+	GI_TEMPORAL_NONE = -1,
+	GI_TEMPORAL_BOUNCE = 0,   // History buffers 0 and 1 (_giHistoryBuf)
+	GI_TEMPORAL_EMITTERS = 1, // History buffers 2 and 3
+};
+struct GITemporalHistory
+{
+	int cur = 0;      // The buffer of the pair written this frame
+	int frame = -1;   // The frame it was last written (g_iPresentCounter)
+};
+static GITemporalHistory s_giHistory[2];
+
+// The history buffer that a chain wrote last (this frame's, once its pass ran)
+static ID3D11ShaderResourceView* GITemporalLastSRV(DeviceResources* resources, int chain)
+{
+	return resources->_giHistorySRV[2 * chain + (1 - s_giHistory[chain].cur)].Get();
+}
+
+// True when a chain blends with its history (otherwise its pass only runs for the validation
+// views, and passes the light through)
+static bool GITemporalAccumulates(int chain)
+{
+	return chain == GI_TEMPORAL_BOUNCE ? g_bPBRGITemporal :
+		(chain == GI_TEMPORAL_EMITTERS ? g_bPBRGIEmitterTemporal : false);
+}
+
+// projEyeMatrix[eye] * view matrix, as the VR vertex shader applies them (XwaD3dVertexShaderVR)
+static void GIProjView(const GIProjection& p, int eye, float out[16])
+{
+	Matrix4 M = p.projEye[eye] * (p.bFullTransform >= 0.5f ? p.fullViewMat : p.viewMat);
+	memcpy(out, M.get(), 16 * sizeof(float));
+}
+
+// This frame's candidate motions, built once for both chains. Logged once a second in
+// developer mode (enable_developer_mode) while the frame profiler is on (EnableFrameProfiler in
+// ddraw.cfg, Ctrl+Alt+Y).
+static const GIMotionCandidates& GetGIMotionCandidates()
+{
+	static GIMotionCandidates s_candidates = {};
+	static int s_frame = -1;
+	if (s_frame == g_iPresentCounter)
+		return s_candidates;
+	s_frame = g_iPresentCounter;
+	s_candidates = BuildGIMotionCandidates(g_GIMotionCur, g_GIMotionPrev);
+
+	static ULONGLONG s_lastLog = 0;
+	const ULONGLONG now = GetTickCount64();
+	if (g_bEnableDeveloperMode && g_FrameProfiler.IsEnabled() && now - s_lastLog >= 1000)
+	{
+		s_lastLog = now;
+		const GIMotionCandidates& c = s_candidates;
+		log_debug("[DBG] [PROF] [GI] Temporal: bounce %s (weight %0.2f), emitters %s (weight %0.2f); attached %s (%s, sphere at %0.2f, %0.2f, %0.2f m, radius %0.2f m); "
+			"world %s (%d static objects, %d agree, chosen at %0.0f m)",
+			g_bPBRGITemporal ? "on" : "off", g_fPBRGITemporalWeight,
+			g_bPBRGIEmitterTemporal ? "on" : "off", g_fPBRGIEmitterTemporalWeight,
+			c.attachedValid ? "valid" : "none",
+			g_GIMotionCur.attachedIsCockpit ? "cockpit" : "exterior",
+			c.sphere[0], c.sphere[1], c.sphere[2], c.sphere[3],
+			c.worldValid ? "valid" : "none", c.staticObjects, c.agreeing, c.worldDistance);
+		for (int i = 0; i < c.numDisagreements; i++)
+		{
+			const GIMotionCandidates::Disagreement& d = c.disagreements[i];
+			log_debug("[DBG] [PROF] [GI] Temporal: static object %d (species %d) at %0.0f m disagrees: rotation diff %0.5f, translation diff %0.3f m",
+				d.objectId, d.species, d.distance, d.rotationDiff, d.translationDiff);
+		}
+	}
+	return s_candidates;
+}
+
+// chain: GI_TEMPORAL_BOUNCE or GI_TEMPORAL_EMITTERS; scale: its gather's (1 / resolution)
+static ID3D11ShaderResourceView* RenderGITemporal(DeviceResources* resources, int chain, int scale,
+	ID3D11ShaderResourceView* currentSRV)
+{
+	auto& context = resources->_d3dDeviceContext;
+	GITemporalHistory& history = s_giHistory[chain];
+	const int cur = 2 * chain + history.cur, prev = 2 * chain + (1 - history.cur);
+	if (resources->_giHistoryRTV[cur] == nullptr || resources->_giHistorySRV[prev] == nullptr ||
+		(g_bUseSteamVR ? resources->_giTemporalPS_VR : resources->_giTemporalPS) == nullptr)
+		return currentSRV;
+	const GIMotionCandidates& c = GetGIMotionCandidates();
+
+	GITemporalCBuffer cb = {};
+	for (int r = 0; r < 3; r++)
+		for (int k = 0; k < 4; k++)
+		{
+			cb.attachedRow[r][k] = (float)c.attached.m[r][k];
+			cb.worldRow[r][k] = (float)c.world.m[r][k];
+		}
+	for (int k = 0; k < 4; k++)
+		cb.attachedSphere[k] = c.attachedValid ? (float)c.sphere[k] : 0.0f;
+	if (!c.attachedValid)
+		cb.attachedSphere[3] = -1.0f;
+	cb.worldValid = c.worldValid ? 1.0f : 0.0f;
+	// The history is only valid if it was written last frame, with both frames' projections
+	cb.historyValid = (history.frame == g_iPresentCounter - 1 && g_GIMotionPrev.proj.valid &&
+		g_GIMotionPrev.presentCounter == g_GIMotionCur.presentCounter - 1) ? 1.0f : 0.0f;
+	cb.giScale = (float)scale;
+	// The validation views are the bounce light's (9, the non-finite values, runs it normally)
+	cb.debugMode = (chain == GI_TEMPORAL_BOUNCE && (g_iPBRGIDebug == 7 || g_iPBRGIDebug == 8)) ?
+		(float)g_iPBRGIDebug : 0.0f;
+	cb.fullSize[0] = (float)resources->_backbufferWidth;
+	cb.fullSize[1] = (float)resources->_backbufferHeight;
+	const int giW = (resources->_backbufferWidth + scale - 1) / scale;
+	const int giH = (resources->_backbufferHeight + scale - 1) / scale;
+	cb.histSize[0] = (float)giW;
+	cb.histSize[1] = (float)giH;
+	cb.depthTolerance = 0.03f;
+	cb.vrMode = g_bUseSteamVR ? 1.0f : 0.0f;
+	cb.temporalWeight = chain == GI_TEMPORAL_BOUNCE ? g_fPBRGITemporalWeight : g_fPBRGIEmitterTemporalWeight;
+	cb.accumulate = GITemporalAccumulates(chain) ? 1.0f : 0.0f;
+	const GIProjection& pp = g_GIMotionPrev.proj.valid ? g_GIMotionPrev.proj : g_GIMotionCur.proj;
+	const GIProjection& pc = g_GIMotionCur.proj;
+	cb.prevProj[0] = pp.projectionValue1; cb.prevProj[1] = pp.projectionDeltaX; cb.prevProj[2] = pp.projectionDeltaY;
+	cb.curProj[0] = pc.projectionValue1; cb.curProj[1] = pc.projectionDeltaX; cb.curProj[2] = pc.projectionDeltaY;
+	for (int k = 0; k < 4; k++)
+	{
+		cb.prevViewportScale[k] = pp.viewportScale[k];
+		cb.curViewportScale[k] = pc.viewportScale[k];
+		cb.prevViewport[k] = pp.viewport[k];
+		cb.curViewport[k] = pc.viewport[k];
+	}
+	for (int eye = 0; eye < 2; eye++)
+	{
+		GIProjView(pp, eye, cb.prevProjView[eye]);
+		GIProjView(pc, eye, cb.curProjView[eye]);
+	}
+	resources->InitPSConstantBufferGITemporal(&cb);
+
+	D3D11_VIEWPORT viewport{};
+	viewport.Width    = (float)giW;
+	viewport.Height   = (float)giH;
+	viewport.MaxDepth = D3D11_MAX_DEPTH;
+	viewport.MinDepth = D3D11_MIN_DEPTH;
+	resources->InitViewport(&viewport);
+
+	ID3D11ShaderResourceView* nullSRVs[3] = { NULL, NULL, NULL };
+	context->PSSetShaderResources(0, 3, nullSRVs);
+	ID3D11RenderTargetView* rtvs[1] = { resources->_giHistoryRTV[cur].Get() };
+	context->OMSetRenderTargets(1, rtvs, NULL);
+	ID3D11ShaderResourceView* srvs[3] = {
+		resources->_depthBufSRV.Get(),         // 0: The positions
+		resources->_giHistorySRV[prev].Get(),  // 1: Last frame's history
+		currentSRV,                            // 2: This frame's gathered light
+	};
+	context->PSSetShaderResources(0, 3, srvs);
+	resources->InitPixelShader(g_bUseSteamVR ? resources->_giTemporalPS_VR : resources->_giTemporalPS);
+	if (g_bUseSteamVR)
+		context->DrawInstanced(6, 2, 0, 0);
+	else
+		context->Draw(6, 0);
+	context->PSSetShaderResources(0, 3, nullSRVs);
+	context->OMSetRenderTargets(0, nullptr, nullptr);
+
+	// The next frame writes the other buffer, and reads this one
+	history.frame = g_iPresentCounter;
+	history.cur = 1 - history.cur;
+	return resources->_giHistorySRV[cur].Get();
+}
+
 struct GIGatherTargets
 {
 	bool presence;
@@ -3946,6 +4122,7 @@ struct GIGatherTargets
 	ID3D11RenderTargetView* denoisedRTV;
 	ID3D11ShaderResourceView* denoisedSRV;
 	int blurRadius;
+	int temporal; // The temporal filter between the gather and the filters (RenderGITemporal()): GI_TEMPORAL_*
 };
 
 // Renders one GTAO pass and its denoise filter. The GTAO pass writes to _gtaoBuf, and the
@@ -3996,6 +4173,11 @@ static void RenderGTAO(DeviceResources* resources, int scale, float radius, floa
 	cb.mips           = mips ? 1.0f : 0.0f;
 	cb.mip_offset     = gi != nullptr ? gi->mipOffset : g_fGTAOMipOffset;
 	cb.light_mips     = (gi != nullptr && gi->lightMips) ? 1.0f : 0.0f;
+	// With the temporal filter, the gather's noise pattern changes every frame (a permutation of
+	// the 4x4 Bayer values: every 4x4 block still has all 16), so successive frames sample other
+	// directions and the history accumulates them
+	cb.noise_offset   = (gi != nullptr && gi->temporal != GI_TEMPORAL_NONE && GITemporalAccumulates(gi->temporal)) ?
+		(float)((g_iPresentCounter * 7) & 15) : 0.0f;
 	cb.geom_level     = (gi != nullptr || IsGTAOMipsActive()) ? (float)GetGIGeomLevel(scale) : -1.0f;
 	resources->InitPSConstantBufferGTAO(&cb);
 
@@ -4044,6 +4226,16 @@ static void RenderGTAO(DeviceResources* resources, int scale, float radius, floa
 			context->Draw(6, 0);
 	}
 
+	// The indirect light's temporal filter: its filters below read the accumulated light
+	ID3D11ShaderResourceView* giFilterInput = gi != nullptr ? gi->srv : nullptr;
+	if (gi != nullptr && gi->temporal != GI_TEMPORAL_NONE)
+	{
+		resources->BeginAnnotatedEvent(gi->temporal == GI_TEMPORAL_BOUNCE ? L"GITemporalPass" : L"GIEmitterTemporalPass");
+		giFilterInput = RenderGITemporal(resources, gi->temporal, scale, gi->srv);
+		resources->EndAnnotatedEvent();
+		resources->InitPSConstantBufferGTAO(&cb);
+	}
+
 	// The indirect light's denoise filter: the same 4x4 depth-aware average, for colors
 	if (gi)
 	{
@@ -4051,7 +4243,7 @@ static void RenderGTAO(DeviceResources* resources, int scale, float radius, floa
 		ID3D11RenderTargetView* rtvs[1] = { gi->denoisedRTV };
 		context->OMSetRenderTargets(1, rtvs, NULL);
 		ID3D11ShaderResourceView* srvs[3] = {
-			gi->srv,                         // 0: Indirect light
+			giFilterInput,                   // 0: Indirect light
 			resources->_giGeomMipsSRV.Get(), // 1: Positions and normals with mips
 			NULL,
 		};
@@ -4154,7 +4346,7 @@ static void BuildGIGeomMips(DeviceResources* resources, int scale)
 }
 
 /*
- * GTAO: ambient occlusion and bent normals for the new PBR shading (ssao_type = PBR).
+ * GTAO: ambient occlusion and bent normals for the new PBR shading (ssao_type = PBR_GI).
  * Two full-screen passes: GTAO (position + normal buffers -> _gtaoBuf) and a 4x4 denoise
  * filter (_gtaoBuf -> _gtaoBufDenoised). DeferredPass() binds _gtaoBufDenoised to t1.
  * With pbr_gtao_coarse = 1, the same two passes run again at quarter resolution with a
@@ -4255,6 +4447,10 @@ void PrimarySurface::BounceLightPass()
 			resources->_rtShadowMaskSRV.Get(), // 17
 		};
 		context->PSSetShaderResources(14, 4, rtSRVs);
+		// The filtered soft shadows (t24), see DeferredPass()
+		ID3D11ShaderResourceView* softShadowSRV[1] = {
+			g_ShadingSys_PSBuffer.gi_filtered_shadow > 0.5f ? resources->_rtSoftShadowSRV.Get() : NULL };
+		context->PSSetShaderResources(24, 1, softShadowSRV);
 	}
 
 	resources->InitPixelShader(g_bUseSteamVR ? resources->_giBounceLightPS_VR : resources->_giBounceLightPS);
@@ -4378,6 +4574,8 @@ void PrimarySurface::GTAOPass()
 			resources->_giRTV.Get(), resources->_giSRV.Get(),
 			resources->_giDenoisedRTV.Get(), resources->_giDenoisedSRV.Get(),
 			g_iPBRGIBlurRadius,
+			// The temporal filter (its validation views, pbr_gi_debug 7 and 8, need it too)
+			(g_bPBRGITemporal || g_iPBRGIDebug == 7 || g_iPBRGIDebug == 8) ? GI_TEMPORAL_BOUNCE : GI_TEMPORAL_NONE,
 		};
 		RenderGTAO(resources, GI_SCALE, g_fPBRGIRadius, 1.0f, 16.0f, maxRadiusPx, g_iPBRGISlices, g_iPBRGISteps,
 			g_fGTAOAngleBias, nullptr, -1, &bounce);
@@ -4398,6 +4596,7 @@ void PrimarySurface::GTAOPass()
 				resources->_emitterGIRTV.Get(), resources->_emitterGISRV.Get(),
 				resources->_emitterGIDenoisedRTV.Get(), resources->_emitterGIDenoisedSRV.Get(),
 				g_iPBRGIEmitterBlurRadius,
+				g_bPBRGIEmitterTemporal ? GI_TEMPORAL_EMITTERS : GI_TEMPORAL_NONE,
 			};
 			RenderGTAO(resources, g_iPBRGIEmitterScale, g_fPBRGIEmitterRadius, 1.0f, 8.0f, emitterMaxRadiusPx,
 				g_iPBRGIEmitterSlices, g_iPBRGIEmitterSteps, g_fGTAOAngleBias, nullptr, -1, &emitters);
@@ -4419,8 +4618,9 @@ static bool IsSoftShadowFilterPassActive(DeviceResources* resources)
 
 // The soft-shadow filter of the RT shadow mask at the mask's resolution
 // (RTSoftShadowFilterCommon.h), into _rtSoftShadowBuf, which the lighting pass upsamples
-// (t24). It sets its own viewport, render target, shader and blend state; the caller sets
-// the lighting pass's again. It uses the RT constants (b10) that the lighting pass binds.
+// (t24), and the GI bounce light pass reads (DeferredPass() runs it before that pass). It sets its
+// own vertex shader, viewport, render target, shader and blend state; the caller sets its own
+// again. It uses the RT constants (b10), bound while the scene is rendered (EffectsRenderer).
 static void RenderSoftShadowFilter(DeviceResources* resources)
 {
 	auto& context = resources->_d3dDeviceContext;
@@ -4439,6 +4639,10 @@ static void RenderSoftShadowFilter(DeviceResources* resources)
 	blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
 	blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
 	resources->InitBlendState(nullptr, &blendDesc);
+
+	resources->InitVSConstantBuffer2D(resources->_mainShadersConstantBuffer.GetAddressOf(),
+		0.0f, 1.0f, 1.0f, 1.0f, 0.0f); // Do not use 3D projection matrices
+	resources->InitVertexShader(g_bUseSteamVR ? resources->_mainVertexShaderVR : resources->_mainVertexShader);
 
 	// The mask's size, like RenderRTShadowMask()
 	D3D11_VIEWPORT viewport{};
@@ -4519,6 +4723,18 @@ void PrimarySurface::DeferredPass()
 	viewport.MaxDepth = D3D11_MAX_DEPTH;
 	viewport.MinDepth = D3D11_MIN_DEPTH;
 	resources->InitViewport(&viewport);
+
+	// The soft shadows, filtered at the RT mask's resolution (RenderSoftShadowFilter()). They
+	// run before the bounce light pass, which reads them too (t24), and the lighting pass
+	// upsamples them. pbr_gi_filtered_shadows = 0 makes the bounce light read the raw mask.
+	const bool bSoftShadowPass = IsSoftShadowFilterPassActive(resources);
+	g_ShadingSys_PSBuffer.gi_filtered_shadow = (bSoftShadowPass && g_bPBRGIFilteredShadows) ? 1.0f : 0.0f;
+	if (bSoftShadowPass)
+	{
+		resources->BeginAnnotatedEvent(L"RTSoftShadowFilter");
+		RenderSoftShadowFilter(resources);
+		resources->EndAnnotatedEvent();
+	}
 
 	// Set the lights and the Shading System Constant Buffer
 	SetLights(_deviceResources, 0.0f);
@@ -4626,14 +4842,8 @@ void PrimarySurface::DeferredPass()
 	// Deferred pass, Left Image
 	{
 		g_GTAOGPUTimer.Mark(context, GTAO_TIMER_LIGHTING);
-		// The soft shadows, filtered at the RT mask's resolution; its GPU time is in the
-		// lighting section, like the per-pixel filter it replaces
-		const bool bSoftShadowPass = IsSoftShadowFilterPassActive(resources);
-		if (bSoftShadowPass)
-		{
-			RenderSoftShadowFilter(resources);
-			resources->InitPixelShader(GetDeferredShadingPS(resources));
-		}
+		// The pixel shader was set above, after the soft-shadow filter, GI and GTAO passes:
+		// the deferred shading, or the headlights in missions that turn them on
 		// input: offscreenAsInput (resolved here), normBuf
 		// output: offscreenBuf, bloomMask
 		viewport.TopLeftX = 0.0f;
@@ -4702,6 +4912,12 @@ void PrimarySurface::DeferredPass()
 			bEmitters ? resources->_emittersSRV.Get() : NULL,
 		};
 		context->PSSetShaderResources(8, 6, coarseSRVs);
+		// The temporal filter's validation views (pbr_gi_debug 7 and 8) and the non-finite values
+		// (9): the bounce light's history written this frame
+		ID3D11ShaderResourceView* temporalSRV[1] = {
+			(bGI && (g_iPBRGIDebug == 7 || g_iPBRGIDebug == 8 || g_iPBRGIDebug == 9)) ?
+				GITemporalLastSRV(resources, GI_TEMPORAL_BOUNCE) : NULL };
+		context->PSSetShaderResources(25, 1, temporalSRV);
 
 		if (g_bRTEnabled)
 		{
@@ -11366,6 +11582,96 @@ nochange:
 	this->_deviceResources->EndAnnotatedEvent();
 }
 
+// TEMPORARY diagnostic (Ctrl+Alt+T, heat map): every 2 seconds, reads the RT shadow mask back
+// (RTShadowMaskDiagHeatPS: x = the BVH nodes visited, y = the triangles tested, per pixel) and
+// logs their distribution over the pixels that traced a ray. The readback stalls the GPU, so
+// don't profile in this mode.
+static void LogRTNodeVisits(DeviceResources* resources)
+{
+	static ULONGLONG s_lastTime = 0;
+	const ULONGLONG now = GetTickCount64();
+	if (now - s_lastTime < 2000)
+		return;
+	s_lastTime = now;
+
+	auto& context = resources->_d3dDeviceContext;
+	static ComPtr<ID3D11Texture2D> s_staging;
+	D3D11_TEXTURE2D_DESC desc;
+	resources->_rtShadowMask->GetDesc(&desc);
+	if (s_staging != nullptr)
+	{
+		D3D11_TEXTURE2D_DESC stagingDesc;
+		s_staging->GetDesc(&stagingDesc);
+		if (stagingDesc.Width != desc.Width || stagingDesc.Height != desc.Height || stagingDesc.ArraySize != desc.ArraySize)
+			s_staging.Release();
+	}
+	if (s_staging == nullptr)
+	{
+		desc.Usage = D3D11_USAGE_STAGING;
+		desc.BindFlags = 0;
+		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		desc.MiscFlags = 0;
+		if (FAILED(resources->_d3dDevice->CreateTexture2D(&desc, nullptr, s_staging.GetAddressOf())))
+		{
+			log_debug("[DBG] [PROF] [RT] Heat map: could not create the staging texture");
+			return;
+		}
+	}
+	context->CopyResource(s_staging.Get(), resources->_rtShadowMask.Get());
+	D3D11_MAPPED_SUBRESOURCE map;
+	if (FAILED(context->Map(s_staging.Get(), 0, D3D11_MAP_READ, 0, &map)))
+		return;
+
+	// The mask's viewport (RenderRTShadowMask())
+	const UINT w = min(desc.Width,  (UINT)(g_fCurScreenWidth  / g_RTConstantsBuffer.RTShadowMaskSizeFactor));
+	const UINT h = min(desc.Height, (UINT)(g_fCurScreenHeight / g_RTConstantsBuffer.RTShadowMaskSizeFactor));
+	std::vector<uint32_t> nodes;
+	nodes.reserve(w * h);
+	double nodeSum = 0, triSum = 0;
+	uint32_t triMax = 0;
+	for (UINT y = 0; y < h; y++)
+	{
+		const uint16_t* row = (const uint16_t*)((const uint8_t*)map.pData + y * map.RowPitch);
+		for (UINT x = 0; x < w; x++)
+		{
+			const float n = DirectX::PackedVector::XMConvertHalfToFloat(row[2 * x]);
+			if (n < 0.5f)
+				continue; // No ray
+			const uint32_t tri = (uint32_t)(DirectX::PackedVector::XMConvertHalfToFloat(row[2 * x + 1]) + 0.5f);
+			nodes.push_back((uint32_t)(n + 0.5f));
+			nodeSum += n;
+			triSum += tri;
+			triMax = max(triMax, tri);
+		}
+	}
+	context->Unmap(s_staging.Get(), 0);
+
+	if (nodes.empty())
+	{
+		log_debug("[DBG] [PROF] [RT] Heat map: no rays");
+		return;
+	}
+	const size_t count = nodes.size();
+	std::sort(nodes.begin(), nodes.end());
+	auto pct = [&](double p) { return nodes[min(count - 1, (size_t)(p * count))]; };
+	// The heat map's color bands
+	const uint32_t bands[] = { 16, 64, 128, 256, 512 };
+	size_t bandCount[6] = {};
+	for (uint32_t n : nodes)
+	{
+		int b = 0;
+		while (b < 5 && n >= bands[b]) b++;
+		bandCount[b]++;
+	}
+	log_debug("[DBG] [PROF] [RT] Heat map: %u pixels with rays (%0.1f%% of the %ux%u mask). Nodes visited per pixel: avg %0.1f, median %u, p90 %u, p99 %u, max %u. Triangles tested: avg %0.1f, max %u",
+		(uint32_t)count, 100.0 * count / (w * h), w, h, nodeSum / count, pct(0.5), pct(0.9), pct(0.99), nodes[count - 1], triSum / count, triMax);
+	log_debug("[DBG] [PROF] [RT] Heat map: pixels by nodes visited: <16 %0.1f%%, 16-63 %0.1f%%, 64-127 %0.1f%%, 128-255 %0.1f%%, 256-511 %0.1f%%, 512+ %0.1f%%. Share of all node visits by the top 10%% of pixels: %0.1f%%",
+		100.0 * bandCount[0] / count, 100.0 * bandCount[1] / count, 100.0 * bandCount[2] / count,
+		100.0 * bandCount[3] / count, 100.0 * bandCount[4] / count, 100.0 * bandCount[5] / count,
+		[&]() { double top = 0; for (size_t i = count - count / 10; i < count; i++) top += nodes[i]; return 100.0 * top / nodeSum; }());
+	DisplayTimedMessageV(3, 0, "RT nodes/pixel: avg %0.0f, median %u, p99 %u, max %u", nodeSum / count, pct(0.5), pct(0.99), nodes[count - 1]);
+}
+
 void PrimarySurface::RenderRTShadowMask()
 {
 	this->_deviceResources->BeginAnnotatedEvent(L"RenderRTShadowMask");
@@ -11403,7 +11709,13 @@ void PrimarySurface::RenderRTShadowMask()
 	resources->InitInputLayout(resources->_mainInputLayout);
 
 	resources->InitVertexShader(g_bUseSteamVR ? resources->_mainVertexShaderVR : resources->_mainVertexShader);
-	resources->InitPixelShader(g_bUseSteamVR ? resources->_rtShadowMaskPS_VR : resources->_rtShadowMaskPS);
+	// TEMPORARY (Ctrl+Alt+T): the diagnostics, non-VR only
+	if (!g_bUseSteamVR && g_iRTDiagMode == 1)
+		resources->InitPixelShader(resources->_rtShadowMaskDiagNoTracePS);
+	else if (!g_bUseSteamVR && g_iRTDiagMode == 2)
+		resources->InitPixelShader(resources->_rtShadowMaskDiagHeatPS);
+	else
+		resources->InitPixelShader(g_bUseSteamVR ? resources->_rtShadowMaskPS_VR : resources->_rtShadowMaskPS);
 
 	// Clear all the render target views
 	ID3D11RenderTargetView* rtvs_null[5] = {
@@ -11420,14 +11732,20 @@ void PrimarySurface::RenderRTShadowMask()
 	if (resources->_useMultisampling) {
 		context->ResolveSubresource(resources->_normBuf, 0, resources->_normBufMSAA, 0, AO_DEPTH_BUFFER_FORMAT);
 	}
-	context->ResolveSubresource(resources->_depthBufAsInput, 0, resources->_depthBuf, 0, AO_DEPTH_BUFFER_FORMAT);
+	// The depth buffer is normally resolved already: during Execute() when the HUD starts, or
+	// in Present() right before the background, and nothing writes it after that. Resolving it
+	// again here cost a full-screen copy: the RT shadow mask went from 1.20 to 1.07 ms without
+	// it (3200x1880, mask at 1600x940).
+	if (!g_bDepthBufferResolved)
+		context->ResolveSubresource(resources->_depthBufAsInput, 0, resources->_depthBuf, 0, AO_DEPTH_BUFFER_FORMAT);
 	if (g_bUseSteamVR) {
 		if (resources->_useMultisampling) {
 			context->ResolveSubresource(resources->_normBuf, D3D11CalcSubresource(0, 1, 1),
 				resources->_normBufMSAA, D3D11CalcSubresource(0, 1, 1), AO_DEPTH_BUFFER_FORMAT);
 		}
-		context->ResolveSubresource(resources->_depthBufAsInput, D3D11CalcSubresource(0, 1, 1),
-			resources->_depthBuf, D3D11CalcSubresource(0, 1, 1), AO_DEPTH_BUFFER_FORMAT);
+		if (!g_bDepthBufferResolved)
+			context->ResolveSubresource(resources->_depthBufAsInput, D3D11CalcSubresource(0, 1, 1),
+				resources->_depthBuf, D3D11CalcSubresource(0, 1, 1), AO_DEPTH_BUFFER_FORMAT);
 	}
 
 	// Set the SRVs:
@@ -11456,6 +11774,10 @@ void PrimarySurface::RenderRTShadowMask()
 		context->DrawInstanced(6, 2, 0, 0); // if (g_bUseSteamVR)
 	else
 		context->Draw(6, 0);
+
+	// TEMPORARY (Ctrl+Alt+T): the heat map's numbers
+	if (!g_bUseSteamVR && g_iRTDiagMode == 2)
+		LogRTNodeVisits(resources);
 
 	// Post-process the right image
 	//if (g_bUseSteamVR) {
@@ -11488,6 +11810,56 @@ void PrimarySurface::RenderRTShadowMask()
 /// Call this function every frame to detect when a mission has restarted.
 /// Courtesy of Jeremy, of course :)
 /// </summary>
+// The frame rate on the screen (ShowFPS in ddraw.cfg, or while the frame profiler is on): the
+// average of the frames presented in the last half second. Only a clock read per frame.
+static struct
+{
+	LONGLONG last = 0, ticks = 0, freq = 0;
+	int frames = 0;
+	double fps = 0.0, frameMs = 0.0;
+} s_fpsCounter;
+
+static bool IsFpsCounterOn()
+{
+	return g_config.ShowFPS || g_FrameProfiler.IsEnabled();
+}
+
+// Called right after each 3D Present
+static void UpdateFpsCounter()
+{
+	if (!IsFpsCounterOn())
+	{
+		s_fpsCounter.last = 0;
+		return;
+	}
+	LARGE_INTEGER now;
+	QueryPerformanceCounter(&now);
+	if (s_fpsCounter.freq == 0)
+	{
+		LARGE_INTEGER freq;
+		QueryPerformanceFrequency(&freq);
+		s_fpsCounter.freq = freq.QuadPart;
+	}
+	if (s_fpsCounter.last != 0)
+	{
+		const LONGLONG ticks = now.QuadPart - s_fpsCounter.last;
+		// Long gaps (loading, menus without 3D) aren't frames
+		if (ticks < s_fpsCounter.freq)
+		{
+			s_fpsCounter.frames++;
+			s_fpsCounter.ticks += ticks;
+			if (2 * s_fpsCounter.ticks >= s_fpsCounter.freq)
+			{
+				s_fpsCounter.frameMs = 1000.0 * s_fpsCounter.ticks / s_fpsCounter.freq / s_fpsCounter.frames;
+				s_fpsCounter.fps = 1000.0 / s_fpsCounter.frameMs;
+				s_fpsCounter.frames = 0;
+				s_fpsCounter.ticks = 0;
+			}
+		}
+	}
+	s_fpsCounter.last = now.QuadPart;
+}
+
 void DetectMissionRestart()
 {
 	static std::string _mission;
@@ -11994,7 +12366,8 @@ HRESULT PrimarySurface::Flip(
 					// This is because the user can press [ESC] to display the menu while in hyperspace and that's a 2D present.
 					// Present 2D
 					//log_debug("[DBG] ------------------- Present 2D");
-					if (FAILED(hr = this->_deviceResources->_swapChain->Present(g_iNaturalConcourseAnimations, 0)))
+					if (FAILED(hr = this->_deviceResources->_swapChain->Present(g_iNaturalConcourseAnimations,
+						this->_deviceResources->GetPresentFlags(g_iNaturalConcourseAnimations))))
 					{
 						static bool messageShown = false;
 						
@@ -12287,6 +12660,8 @@ HRESULT PrimarySurface::Flip(
 				if (g_bUseSteamVR)
 					context->ResolveSubresource(resources->_depthBufAsInput, D3D11CalcSubresource(0, 1, 1),
 						resources->_depthBuf, D3D11CalcSubresource(0, 1, 1), AO_DEPTH_BUFFER_FORMAT);
+				// RenderRTShadowMask() checks this to skip its own resolve
+				g_bDepthBufferResolved = true;
 			}
 
 			// Rendering the DefaultStarfield/CubeMap here produces better blending than
@@ -13451,7 +13826,20 @@ HRESULT PrimarySurface::Flip(
 			//log_debug("[DBG] ******************* PRESENT 3D");
 			ClearTextureBuffers();
 			DetectMissionRestart();
-			if (FAILED(hr = this->_deviceResources->_swapChain->Present(bEnableVSync ? 1 : 0, 0)))
+			// The frame profiler starts as EnableFrameProfiler says (ddraw.cfg); Ctrl+Alt+Y toggles it
+			static bool s_frameProfilerInit = false;
+			if (!s_frameProfilerInit)
+			{
+				g_FrameProfiler.requestedMode = g_config.FrameProfilerMode;
+				s_frameProfilerInit = true;
+			}
+			g_FrameProfiler.PresentBegin(this->_deviceResources->_d3dDevice, this->_deviceResources->_d3dDeviceContext);
+			hr = this->_deviceResources->_swapChain->Present(bEnableVSync ? 1 : 0,
+				this->_deviceResources->GetPresentFlags(bEnableVSync ? 1 : 0));
+			// The frame profiler's frame ends here (EnableFrameProfiler, Ctrl+Alt+Y)
+			g_FrameProfiler.PresentEnd(this->_deviceResources->_d3dDevice, this->_deviceResources->_d3dDeviceContext);
+			UpdateFpsCounter();
+			if (FAILED(hr))
 			{
 				static bool messageShown = false;
 				log_debug("[DBG] Present 3D failed, hr: 0x%x", hr);
@@ -15318,6 +15706,17 @@ out:
 		g_TimedMessages[i].Tick();
 		DisplayCenteredText(g_TimedMessages[i].msg, g_TimedMessages[i].font_size_idx,
 			g_TimedMessages[i].y, g_TimedMessages[i].color);
+	}
+
+	// The frame rate (ShowFPS, or while the frame profiler is on). It's centered above the
+	// timed messages (their first row is at 0.189 of the height): with the dynamic cockpit,
+	// ClearHUDRegions() erases the 2D HUD's corners (the sensors are at the top), and the
+	// text there was never seen.
+	if (IsFpsCounterOn() && s_fpsCounter.fps > 0.0)
+	{
+		char buf[64];
+		sprintf_s(buf, 64, "%0.1f fps (%0.2f ms)", s_fpsCounter.fps, s_fpsCounter.frameMs);
+		DisplayCenteredText(buf, FONT_MEDIUM_IDX, (short)(0.07f * g_fCurInGameHeight), 0xFFFFFF);
 	}
 
 	// Render the additional text

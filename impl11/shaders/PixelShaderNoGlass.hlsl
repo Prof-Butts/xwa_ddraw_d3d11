@@ -63,6 +63,10 @@ PixelShaderOutput main(PixelShaderInput input)
 	// Zero-out the bloom mask.
 	output.bloom = float4(0, 0, 0, alpha);
 	output.color = float4(brightness * texelColor.xyz, alpha);
+	// Grayscale (Ctrl+W), like XwaD3dPixelShader, but at any alpha: here the semi-transparent
+	// parts aren't glass. The light texture below still applies.
+	if ((special_control & SPECIAL_CONTROL_GRAYSCALE_BIT) != 0)
+		output.color.rgb = float3(0.7, 0.7, 0.7);
 	output.pos3D = float4(P, SSAOAlpha);
 	output.ssMask = 0;
 	

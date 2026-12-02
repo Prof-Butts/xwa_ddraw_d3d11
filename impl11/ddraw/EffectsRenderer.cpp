@@ -2,6 +2,7 @@
 #include "EffectsRenderer.h"
 #include "XwaDrawBracketHook.h"
 #include "XwaTextureData.h"
+#include "GIMotion.h"
 #include <algorithm>
 
 void ProcessKeyboard();
@@ -2366,6 +2367,15 @@ void EffectsRenderer::SceneBegin(DeviceResources* deviceResources)
 		lastSceneTime = now;
 	}
 
+	// The GI temporal filter's candidate motions (GIMotion.h): last frame's captures become the
+	// previous ones, once per frame
+	if (g_GIMotionCur.presentCounter != g_iPresentCounter)
+	{
+		g_GIMotionPrev = g_GIMotionCur;
+		g_GIMotionCur.Clear();
+		g_GIMotionCur.presentCounter = g_iPresentCounter;
+	}
+
 	ProcessKeyboard();
 
 #ifdef DISABLED
@@ -2903,161 +2913,315 @@ void EffectsRenderer::BuildMultipleBLASFromCurrentBLASMap()
 	g_iRTMaxBLASNodesSoFar = max(g_iRTTotalBLASNodesInFrame, g_iRTMaxBLASNodesSoFar);
 }
 
+// The wide layout of the BVHs, as the shaders traverse them in flight (RTCommon.h). Every inner
+// node holds the boxes of its 4 children, one float4 per coordinate, so the shader pops a node,
+// fetches the 4 boxes at once and tests them together; in the 64-byte layout, testing a child's
+// box took a fetch of its own. In the RT shadow mask, that cut the traversal by about a third
+// (2.41 -> 1.67 ms in a cockpit at 1600x940). A wide node takes two consecutive entries of
+// the 64-byte structured buffers, so the shaders' slots and bindings are the same.
+struct BVHWideNode {
+	float minX[4], minY[4], minZ[4];
+	float maxX[4], maxY[4], maxZ[4];
+	// 96 bytes
+	int children[4]; // See EncodeWideBVH()
+	// 112 bytes
+	int padding[4];
+	// 128 bytes
+};
+static_assert(sizeof(BVHWideNode) == 2 * sizeof(BVHNode), "BVHWideNode must take two BVHNodes");
+
+// Encodes a finished tree in the 64-byte format (from any builder; its root is
+// nodes[0].rootIdx) for the GPU, into out: its wide nodes first (the root's at entry 0, two
+// entries each), then its leaves, copied as they are (BLAS: the triangles; TLAS: the leaves with
+// the OBB, the matrix slot and the BLAS offset). The inner nodes of the 64-byte format aren't
+// copied. Indices are relative to the start of out (the shader adds where the tree begins):
+// children[i] >= 0 is an inner child, the entry where its wide node begins; <= -2 is a leaf, at
+// entry -(children[i] + 2); -1 is no child. A root that is a leaf gets a wide node with that
+// single child, so the traversal always starts at a wide node.
+static void EncodeWideBVH(const BVHNode* nodes, bool isTLAS, std::vector<BVHNode>& out)
+{
+	std::vector<BVHWideNode> wide;
+	std::vector<int> leaves;               // The leaves' indices in nodes, in their output order
+	std::vector<std::pair<int, int>> work; // (inner node, its wide node)
+
+	// The box of a child: inner nodes and TLAS leaves store it; a BLAS leaf stores its triangle
+	// (min, max and children[0..2] are the vertices), so its box is computed and padded a little,
+	// because a triangle in an axis-aligned plane would have a box of zero thickness
+	auto childBox = [&](int c, float bmin[3], float bmax[3])
+	{
+		const BVHNode& n = nodes[c];
+		if (n.ref == -1 || isTLAS)
+		{
+			// Padded by a few ulps: the shader's multiply-add box test rounds differently from the
+			// exact planes near the ray's origin (WideBoxHit() in RTCommon.h)
+			float maxAbs = 0.0f;
+			for (int k = 0; k < 3; k++)
+			{
+				bmin[k] = n.min[k];
+				bmax[k] = n.max[k];
+				maxAbs = max(maxAbs, max(fabs(bmin[k]), fabs(bmax[k])));
+			}
+			const float pad = 1e-6f * maxAbs;
+			for (int k = 0; k < 3; k++) { bmin[k] -= pad; bmax[k] += pad; }
+			return;
+		}
+		float maxAbs = 0.0f;
+		for (int k = 0; k < 3; k++)
+		{
+			const float C = *(const float*)&n.children[k];
+			bmin[k] = min(min(n.min[k], n.max[k]), C);
+			bmax[k] = max(max(n.min[k], n.max[k]), C);
+			maxAbs = max(maxAbs, max(fabs(bmin[k]), fabs(bmax[k])));
+		}
+		const float pad = 1e-5f * maxAbs + 1e-6f;
+		for (int k = 0; k < 3; k++) { bmin[k] -= pad; bmax[k] += pad; }
+	};
+
+	// Fills the wide node w with the given children; the inner ones go on the work list
+	auto fill = [&](int w, const int* kids, int numKids)
+	{
+		BVHWideNode wn;
+		memset(&wn, 0, sizeof(wn));
+		for (int i = 0; i < 4; i++)
+			wn.children[i] = -1;
+		for (int i = 0; i < numKids; i++)
+		{
+			const int c = kids[i];
+			if (c == -1)
+				continue;
+			float bmin[3], bmax[3];
+			childBox(c, bmin, bmax);
+			wn.minX[i] = bmin[0]; wn.minY[i] = bmin[1]; wn.minZ[i] = bmin[2];
+			wn.maxX[i] = bmax[0]; wn.maxY[i] = bmax[1]; wn.maxZ[i] = bmax[2];
+			if (nodes[c].ref == -1)
+			{
+				const int wc = (int)wide.size();
+				wide.push_back(wn); // Filled when it's taken from the work list
+				work.push_back(std::make_pair(c, wc));
+				wn.children[i] = wc;
+			}
+			else
+			{
+				wn.children[i] = -((int)leaves.size() + 2);
+				leaves.push_back(c);
+			}
+		}
+		wide[w] = wn;
+	};
+
+	const int root = nodes[0].rootIdx;
+	wide.push_back(BVHWideNode());
+	if (nodes[root].ref != -1)
+		fill(0, &root, 1);
+	else
+		work.push_back(std::make_pair(root, 0));
+	while (!work.empty())
+	{
+		const std::pair<int, int> item = work.back();
+		work.pop_back();
+		fill(item.second, nodes[item.first].children, 4);
+	}
+
+	// The final indices, in entries: the wide nodes take two each, the leaves follow them
+	const int numWide = (int)wide.size();
+	for (BVHWideNode& wn : wide)
+	{
+		for (int i = 0; i < 4; i++)
+		{
+			int& c = wn.children[i];
+			if (c >= 0)
+				c *= 2;
+			else if (c <= -2)
+				c = -(2 * numWide + (-(c + 2)) + 2);
+		}
+	}
+	out.resize(2 * numWide + leaves.size());
+	memcpy(out.data(), wide.data(), sizeof(BVHWideNode) * numWide);
+	for (int j = 0; j < (int)leaves.size(); j++)
+		out[2 * numWide + j] = nodes[leaves[j]];
+}
+
+// Creates a structured buffer of BVHNodes and its SRV, in video memory (DEFAULT usage): every
+// ray reads the BVHs, and a DYNAMIC buffer, made for the CPU to rewrite every frame, may be
+// kept where the GPU reads it more slowly. They're written with UpdateSubresource().
+static bool CreateBvhBuffer(ID3D11Device* device, UINT capacity, ID3D11Buffer** buffer,
+	ID3D11ShaderResourceView** srv, const char* name)
+{
+	*buffer = nullptr;
+	*srv = nullptr;
+	D3D11_BUFFER_DESC desc;
+	ZeroMemory(&desc, sizeof(desc));
+	desc.ByteWidth = sizeof(BVHNode) * capacity;
+	desc.Usage = D3D11_USAGE_DEFAULT;
+	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	desc.CPUAccessFlags = 0;
+	desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+	desc.StructureByteStride = sizeof(BVHNode);
+	HRESULT hr = device->CreateBuffer(&desc, nullptr, buffer);
+	if (FAILED(hr))
+	{
+		log_debug("[DBG] [BVH] [REALLOC] Failed when creating the %s buffer: 0x%x", name, hr);
+		*buffer = nullptr;
+		return false;
+	}
+
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
+	ZeroMemory(&srvDesc, sizeof(srvDesc));
+	srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+	srvDesc.Buffer.FirstElement = 0;
+	srvDesc.Buffer.NumElements = capacity;
+	hr = device->CreateShaderResourceView(*buffer, &srvDesc, srv);
+	if (FAILED(hr))
+	{
+		log_debug("[DBG] [BVH] [REALLOC] Failed when creating the %s SRV: 0x%x", name, hr);
+		(*buffer)->Release();
+		*buffer = nullptr;
+		*srv = nullptr;
+		return false;
+	}
+	return true;
+}
+
+// Makes ptr hold obj, taking over its reference (this ComPtr has no assignment operator)
+template<class T>
+static void ReplaceComPtr(ComPtr<T>& ptr, T* obj)
+{
+	ptr.Release();
+	*ptr.GetAddressOf() = obj;
+}
+
+// The capacity, in entries, of a BVH buffer created by CreateBvhBuffer(), or 0 when there's
+// none: the Tech Room replaces _RTBvh with its own DYNAMIC buffer
+static UINT OwnBvhBufferCapacity(ComPtr<ID3D11Buffer>& buffer, ComPtr<ID3D11ShaderResourceView>& srv)
+{
+	if (buffer == nullptr || srv == nullptr)
+		return 0;
+	D3D11_BUFFER_DESC desc;
+	buffer->GetDesc(&desc);
+	return desc.Usage == D3D11_USAGE_DEFAULT ? desc.ByteWidth / sizeof(BVHNode) : 0;
+}
+
+// _RTBvh's contents in flight: each BLAS stays where it was uploaded, and only the new ones are
+// appended. The generation changes when the buffer is new (the first upload, after a reset or
+// after the Tech Room), and then every BLAS is uploaded again.
+static int g_iRTBLASGeneration = 0;
+static int g_iRTBLASEntriesUsed = 0;
+
 void EffectsRenderer::ReAllocateAndPopulateBvhBuffers(const int numNodes)
 {
-	// Create the buffers for the BVH -- this code path applies for in-flight RT
+	// Puts the BLASes of g_BLASMap in _RTBvh, in the wide layout (EncodeWideBVH()) -- this code
+	// path applies for in-flight RT. Each BLAS is encoded once and kept in its LBVH, and uploaded
+	// once, appended after the others; BLASGetBaseNodeOffset() is where it begins (its root's
+	// wide node), and the TLAS leaves get it from there. When the buffer is too small, a bigger
+	// one gets a GPU copy of the BLASes already uploaded.
 	auto& resources = _deviceResources;
 	auto& device = resources->_d3dDevice;
 	auto& context = resources->_d3dDeviceContext;
-	HRESULT hr;
+	LARGE_INTEGER freq, t0, t1, t2;
+	QueryPerformanceFrequency(&freq);
+	QueryPerformanceCounter(&t0);
 
-	// (Re-)Create the BVH buffers
-	if (g_bRTReAllocateBvhBuffer)
+	UINT capacity = OwnBvhBufferCapacity(resources->_RTBvh, resources->_RTBvhSRV);
+	if (capacity == 0)
 	{
-		D3D11_BUFFER_DESC desc;
-		ZeroMemory(&desc, sizeof(desc));
-#ifdef DEBUG_RT
-		log_debug("[DBG] [BVH] [REALLOC] START");
-#endif
-
-		if (resources->_RTBvh != nullptr)
-		{
-			resources->_RTBvh.Release();
-			resources->_RTBvh = nullptr;
-		}
-
-		if (resources->_RTBvhSRV != nullptr)
-		{
-			resources->_RTBvhSRV.Release();
-			resources->_RTBvhSRV = nullptr;
-		}
-
-		desc.ByteWidth = sizeof(BVHNode) * g_iRTMaxBLASNodesSoFar;
-		desc.Usage = D3D11_USAGE_DYNAMIC; // CPU: Write, GPU: Read
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-		desc.StructureByteStride = sizeof(BVHNode);
-
-		hr = device->CreateBuffer(&desc, nullptr, &(resources->_RTBvh));
-		if (FAILED(hr)) {
-			log_debug("[DBG] [BVH] [REALLOC] Failed when creating BVH buffer: 0x%x", hr);
-		}
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
-		ZeroMemory(&srvDesc, sizeof(srvDesc));
-		srvDesc.Format = DXGI_FORMAT_UNKNOWN;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-		srvDesc.Buffer.FirstElement = 0;
-		srvDesc.Buffer.NumElements = g_iRTMaxBLASNodesSoFar;
-
-		hr = device->CreateShaderResourceView(resources->_RTBvh, &srvDesc, &(resources->_RTBvhSRV));
-		if (FAILED(hr)) {
-			log_debug("[DBG] [BVH] [REALLOC] Failed when creating BVH SRV: 0x%x", hr);
-		}
+		g_iRTBLASGeneration++;
+		g_iRTBLASEntriesUsed = 0;
 	}
 
-	// Populate the BVH buffer
-	if (g_bRTReAllocateBvhBuffer || _BLASNeedsUpdate)
+	// Encode the new BLASes, and count what must be appended
+	int numBLASes = 0, numEncoded = 0, numAppended = 0, appendEntries = 0, numBLASNodes = 0;
+	for (auto& it : g_BLASMap)
 	{
-		if (!InTechGlobe())
+		LBVH* bvh = (LBVH*)BLASGetBVH(it.second);
+		if (bvh == nullptr)
+			continue;
+		if (bvh->gpuNodes.empty())
 		{
-			D3D11_MAPPED_SUBRESOURCE map;
-			ZeroMemory(&map, sizeof(D3D11_MAPPED_SUBRESOURCE));
-			hr = context->Map(resources->_RTBvh.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map);
-
-			if (SUCCEEDED(hr))
-			{
-				uint8_t* base_ptr = (uint8_t*)map.pData;
-				int BaseNodeOffset = 0;
-				for (auto& it : g_BLASMap)
-				{
-					BLASData& blasData = it.second;
-					LBVH* bvh = (LBVH*)BLASGetBVH(blasData);
-					if (bvh != nullptr)
-					{
-#ifdef DEBUG_RT
-						if (BaseNodeOffset >= g_iRTMaxBLASNodesSoFar ||
-							BaseNodeOffset + bvh->numNodes > g_iRTMaxBLASNodesSoFar)
-						{
-							log_debug("[DBG] [BVH] [REALLOC] ERROR: BaseNodeOffset: %d, numNodes: %d, addition: %d, "
-								"g_iRTMaxBLASNodesSoFar: %d",
-								BaseNodeOffset, bvh->numNodes, BaseNodeOffset + bvh->numNodes, g_iRTMaxBLASNodesSoFar);
-						}
-#endif
-						// Save the location where this BLAS begins
-						BLASGetBaseNodeOffset(blasData) = BaseNodeOffset;
-						// Populate the buffer itself
-						memcpy(base_ptr, bvh->nodes, sizeof(BVHNode) * bvh->numNodes);
-						base_ptr += sizeof(BVHNode) * bvh->numNodes;
-						BaseNodeOffset += bvh->numNodes;
-					}
-					else
-					{
-						BLASGetBaseNodeOffset(blasData) = -1;
-					}
-				}
-				context->Unmap(resources->_RTBvh.Get(), 0);
-			}
-			else
-				log_debug("[DBG] [BVH] [REALLOC] Failed when mapping BVH nodes: 0x%x", hr);
+			EncodeWideBVH(bvh->nodes, false, bvh->gpuNodes);
+			numEncoded++;
 		}
-		else
+		if (bvh->gpuGeneration != g_iRTBLASGeneration)
 		{
-			D3D11_MAPPED_SUBRESOURCE map;
-			ZeroMemory(&map, sizeof(D3D11_MAPPED_SUBRESOURCE));
-			hr = context->Map(resources->_RTBvh.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map);
-
-			if (SUCCEEDED(hr))
-			{
-				uint8_t* base_ptr = (uint8_t*)map.pData;
-				int BaseNodeOffset = 0;
-				for (auto& it : g_LBVHMap)
-				{
-					MeshData& meshData = it.second;
-					LBVH* bvh = (LBVH*)GetLBVH(meshData);
-					if (bvh != nullptr)
-					{
-#ifdef DEBUG_RT
-						if (BaseNodeOffset >= g_iRTMaxBLASNodesSoFar ||
-							BaseNodeOffset + bvh->numNodes > g_iRTMaxBLASNodesSoFar)
-						{
-							log_debug("[DBG] [BVH] [REALLOC] ERROR: BaseNodeOffset: %d, numNodes: %d, addition: %d, "
-								"g_iRTMaxBLASNodesSoFar: %d",
-								BaseNodeOffset, bvh->numNodes, BaseNodeOffset + bvh->numNodes, g_iRTMaxBLASNodesSoFar);
-						}
-#endif
-						// Save the location where this BLAS begins
-						GetBaseNodeOffset(meshData) = BaseNodeOffset;
-						// Populate the buffer itself
-						memcpy(base_ptr, bvh->nodes, sizeof(BVHNode) * bvh->numNodes);
-						base_ptr += sizeof(BVHNode) * bvh->numNodes;
-						BaseNodeOffset += bvh->numNodes;
-					}
-					else
-					{
-						GetBaseNodeOffset(meshData) = -1;
-					}
-				}
-				context->Unmap(resources->_RTBvh.Get(), 0);
-			}
-			else
-				log_debug("[DBG] [BVH] [REALLOC] Failed when mapping BVH nodes: 0x%x", hr);
+			appendEntries += (int)bvh->gpuNodes.size();
+			numAppended++;
 		}
+		numBLASNodes += bvh->numNodes;
+		numBLASes++;
+	}
+	QueryPerformanceCounter(&t1);
+
+	// Grow the buffer if needed, keeping what's already there
+	const int needed = g_iRTBLASEntriesUsed + appendEntries;
+	bool bGrown = false;
+	if (needed > 0 && (UINT)needed > capacity)
+	{
+		const UINT newCapacity = needed + needed / 4;
+		ID3D11Buffer* newBuffer = nullptr;
+		ID3D11ShaderResourceView* newSRV = nullptr;
+		if (!CreateBvhBuffer(device, newCapacity, &newBuffer, &newSRV, "BLAS"))
+		{
+			// The BLASes that aren't uploaded can't be traced
+			for (auto& it : g_BLASMap)
+			{
+				LBVH* bvh = (LBVH*)BLASGetBVH(it.second);
+				if (bvh == nullptr || bvh->gpuGeneration != g_iRTBLASGeneration)
+					BLASGetBaseNodeOffset(it.second) = -1;
+			}
+			return;
+		}
+		if (capacity > 0 && g_iRTBLASEntriesUsed > 0)
+		{
+			D3D11_BOX box = { 0, 0, 0, (UINT)(g_iRTBLASEntriesUsed * sizeof(BVHNode)), 1, 1 };
+			context->CopySubresourceRegion(newBuffer, 0, 0, 0, 0, resources->_RTBvh, 0, &box);
+		}
+		ReplaceComPtr(resources->_RTBvh, newBuffer);
+		ReplaceComPtr(resources->_RTBvhSRV, newSRV);
+		capacity = newCapacity;
+		bGrown = true;
 	}
 
-#ifdef DEBUG_RT
-	log_debug("[DBG] [BVH] [REALLOC] EXIT");
-#endif
+	// Append the new BLASes
+	for (auto& it : g_BLASMap)
+	{
+		BLASData& blasData = it.second;
+		LBVH* bvh = (LBVH*)BLASGetBVH(blasData);
+		if (bvh == nullptr)
+		{
+			BLASGetBaseNodeOffset(blasData) = -1;
+			continue;
+		}
+		if (bvh->gpuGeneration != g_iRTBLASGeneration)
+		{
+			const int n = (int)bvh->gpuNodes.size();
+			D3D11_BOX box = { (UINT)(g_iRTBLASEntriesUsed * sizeof(BVHNode)), 0, 0,
+				(UINT)((g_iRTBLASEntriesUsed + n) * sizeof(BVHNode)), 1, 1 };
+			context->UpdateSubresource(resources->_RTBvh, 0, &box, bvh->gpuNodes.data(), 0, 0);
+			bvh->gpuOffset = g_iRTBLASEntriesUsed;
+			bvh->gpuGeneration = g_iRTBLASGeneration;
+			g_iRTBLASEntriesUsed += n;
+		}
+		// Save the location where this BLAS begins
+		BLASGetBaseNodeOffset(blasData) = bvh->gpuOffset;
+	}
+	QueryPerformanceCounter(&t2);
+
+	log_debug("[DBG] [PROF] [BVH] BLAS buffer: %d BLASes (%d encoded now, in %0.2f ms); %d appended (%0.1f MB) in %0.2f ms%s; "
+		"%d entries used of %u (%0.1f MB; the 64-byte layout had %d nodes, %0.1f MB)",
+		numBLASes, numEncoded, 1000.0 * (t1.QuadPart - t0.QuadPart) / freq.QuadPart,
+		numAppended, appendEntries * sizeof(BVHNode) / (1024.0 * 1024.0),
+		1000.0 * (t2.QuadPart - t1.QuadPart) / freq.QuadPart, bGrown ? " (the buffer grew)" : "",
+		g_iRTBLASEntriesUsed, capacity, g_iRTBLASEntriesUsed * sizeof(BVHNode) / (1024.0 * 1024.0),
+		numBLASNodes, numBLASNodes * sizeof(BVHNode) / (1024.0 * 1024.0));
 }
 
 void EffectsRenderer::ReAllocateAndPopulateTLASBvhBuffers()
 {
-	// Create the buffers for the BVH -- this code path applies for in-flight RT
+	// Puts the TLAS in _RTTLASBvh in the wide layout (EncodeWideBVH()), every frame -- this code
+	// path applies for in-flight RT. Its root's wide node is entry 0.
 	auto& resources = _deviceResources;
 	auto& device = resources->_d3dDevice;
 	auto& context = resources->_d3dDeviceContext;
-	HRESULT hr;
 
 	if (g_TLASTree == nullptr)
 		return;
@@ -3065,66 +3229,25 @@ void EffectsRenderer::ReAllocateAndPopulateTLASBvhBuffers()
 	const int numNodes = g_TLASTree->numNodes;
 	if (numNodes == 0)
 		return;
-
-	const bool bReallocate = (numNodes > g_iRTMaxTLASNodesSoFar);
 	g_iRTMaxTLASNodesSoFar = max(g_iRTMaxTLASNodesSoFar, numNodes);
 
-	// (Re-)Create the BVH buffers
-	if (bReallocate)
+	static std::vector<BVHNode> s_tlasEntries;
+	s_tlasEntries.clear();
+	EncodeWideBVH(g_TLASTree->nodes, true, s_tlasEntries);
+	const int numEntries = (int)s_tlasEntries.size();
+
+	if ((UINT)numEntries > OwnBvhBufferCapacity(resources->_RTTLASBvh, resources->_RTTLASBvhSRV))
 	{
-		D3D11_BUFFER_DESC desc;
-		ZeroMemory(&desc, sizeof(desc));
-
-		if (resources->_RTTLASBvh != nullptr)
-		{
-			resources->_RTTLASBvh.Release();
-			resources->_RTTLASBvh = nullptr;
-		}
-
-		if (resources->_RTTLASBvhSRV != nullptr)
-		{
-			resources->_RTTLASBvhSRV.Release();
-			resources->_RTTLASBvhSRV = nullptr;
-		}
-
-		desc.ByteWidth = sizeof(BVHNode) * g_iRTMaxTLASNodesSoFar;
-		desc.Usage = D3D11_USAGE_DYNAMIC; // CPU: Write, GPU: Read
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-		desc.StructureByteStride = sizeof(BVHNode);
-
-		hr = device->CreateBuffer(&desc, nullptr, &(resources->_RTTLASBvh));
-		if (FAILED(hr)) {
-			log_debug("[DBG] [BVH] [REALLOC] Failed when creating TLAS BVH buffer: 0x%x", hr);
-		}
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
-		ZeroMemory(&srvDesc, sizeof(srvDesc));
-		srvDesc.Format = DXGI_FORMAT_UNKNOWN;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-		srvDesc.Buffer.FirstElement = 0;
-		srvDesc.Buffer.NumElements = g_iRTMaxTLASNodesSoFar;
-
-		hr = device->CreateShaderResourceView(resources->_RTTLASBvh, &srvDesc, &(resources->_RTTLASBvhSRV));
-		if (FAILED(hr)) {
-			log_debug("[DBG] [BVH] [REALLOC] Failed when creating TLAS BVH SRV: 0x%x", hr);
-		}
+		ID3D11Buffer* newBuffer = nullptr;
+		ID3D11ShaderResourceView* newSRV = nullptr;
+		if (!CreateBvhBuffer(device, numEntries + numEntries / 4, &newBuffer, &newSRV, "TLAS"))
+			return;
+		ReplaceComPtr(resources->_RTTLASBvh, newBuffer);
+		ReplaceComPtr(resources->_RTTLASBvhSRV, newSRV);
 	}
 
-	// Populate the BVH buffer
-	{
-		D3D11_MAPPED_SUBRESOURCE map;
-		ZeroMemory(&map, sizeof(D3D11_MAPPED_SUBRESOURCE));
-		hr = context->Map(resources->_RTTLASBvh.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map);
-		if (SUCCEEDED(hr))
-		{
-			memcpy(map.pData, g_TLASTree->nodes, sizeof(BVHNode) * numNodes);
-			context->Unmap(resources->_RTTLASBvh.Get(), 0);
-		}
-		else
-			log_debug("[DBG] [BVH] [REALLOC] Failed when mapping TLAS BVH nodes: 0x%x", hr);
-	}
+	D3D11_BOX box = { 0, 0, 0, (UINT)(numEntries * sizeof(BVHNode)), 1, 1 };
+	context->UpdateSubresource(resources->_RTTLASBvh, 0, &box, s_tlasEntries.data(), 0, 0);
 }
 
 void EffectsRenderer::ReAllocateAndPopulateMatrixBuffer()
@@ -5843,6 +5966,77 @@ bool EffectsRenderer::RTCheckExcludeMesh(const SceneCompData* scene)
 	return false;
 }
 
+// Captures this draw's object -> camera transform for the GI temporal filter's candidate
+// motions (GIMotion.h): the attached object's (the cockpit, the gunner turret, or the player's
+// craft in the external view) with the bounds of all its meshes, and the first one of every
+// other object with its raw XWA pose. Also the frame's projection, once.
+void EffectsRenderer::CaptureGIMotion(const SceneCompData* scene)
+{
+	GIMotionFrame& f = g_GIMotionCur;
+	if (!f.proj.valid)
+	{
+		GIProjection& p = f.proj;
+		p.valid = true;
+		p.projectionValue1 = _constants.projectionValue1;
+		p.projectionDeltaX = _constants.projectionDeltaX;
+		p.projectionDeltaY = _constants.projectionDeltaY;
+		for (int i = 0; i < 4; i++)
+			p.viewportScale[i] = _constants.viewportScale[i];
+		p.viewport[0] = _viewport.TopLeftX;
+		p.viewport[1] = _viewport.TopLeftY;
+		p.viewport[2] = _viewport.Width;
+		p.viewport[3] = _viewport.Height;
+		p.projEye[0] = g_VSMatrixCB.projEye[0];
+		p.projEye[1] = g_VSMatrixCB.projEye[1];
+		p.viewMat = g_VSMatrixCB.viewMat;
+		p.fullViewMat = g_VSMatrixCB.fullViewMat;
+		p.bFullTransform = g_VSCBuffer.bFullTransform;
+	}
+
+	const bool bAttachedCockpit = _bIsCockpit || _bIsGunner;
+	const bool bAttached = bAttachedCockpit || _bIsExterior;
+	const GIMat4 T = GIObjectToCamera(scene->WorldViewTransform, g_OPTMeshTransformCB.MeshTransform);
+	if (bAttached)
+	{
+		// The cockpit wins over the exterior (both can be drawn in the cockpit view)
+		if (!f.attachedValid || (bAttachedCockpit && !f.attachedIsCockpit))
+		{
+			f.attachedValid = true;
+			f.attachedIsCockpit = bAttachedCockpit;
+			f.attachedT = T;
+			f.boundsValid = false;
+		}
+		// The bounds of all the attached object's meshes, in its object space (the meshes' AABBs
+		// are computed when their buffers are created, UpdateMeshBuffers())
+		auto it = _AABBs.find((int)scene->MeshVertices);
+		if (bAttachedCockpit == f.attachedIsCockpit && it != _AABBs.end())
+		{
+			const float bmin[3] = { it->second.min.x, it->second.min.y, it->second.min.z };
+			const float bmax[3] = { it->second.max.x, it->second.max.y, it->second.max.z };
+			for (int k = 0; k < 3; k++)
+			{
+				if (!f.boundsValid || bmin[k] < f.bmin[k]) f.bmin[k] = bmin[k];
+				if (!f.boundsValid || bmax[k] > f.bmax[k]) f.bmax[k] = bmax[k];
+			}
+			f.boundsValid = true;
+		}
+		return;
+	}
+
+	// Lasers and blast marks aren't objects that keep a pose
+	if (_bIsLaser || _bIsBlastMark || scene->pObject == nullptr)
+		return;
+	if (f.objects.find(scene->pObject) != f.objects.end())
+		return;
+	GIObjectCapture c;
+	c.mesh = scene->MeshVertices;
+	c.T = T;
+	c.pose = GIGetObjectPose(scene->pObject);
+	c.objectId = scene->pObject->ObjectId;
+	c.species = scene->pObject->ObjectSpecies;
+	f.objects.emplace(scene->pObject, c);
+}
+
 void EffectsRenderer::MainSceneHook(const SceneCompData* scene)
 {
 	auto &context = _deviceResources->_d3dDeviceContext;
@@ -6098,7 +6292,11 @@ void EffectsRenderer::MainSceneHook(const SceneCompData* scene)
 	g_PSCBuffer.Offset      = float2(0, 0);
 	g_PSCBuffer.uvSrc1.x = g_PSCBuffer.uvSrc1.y = 1.0f;
 	if (g_config.OnlyGrayscale)
+	{
 		g_PSCBuffer.special_control.ExclusiveMask = SPECIAL_CONTROL_GRAYSCALE;
+		// The animated textures replace ExclusiveMask (ApplyAnimatedTextures()), not this bit
+		g_PSCBuffer.special_control.bGrayscale = 1;
+	}
 
 	// Initialize the mesh transform for each mesh. During MainSceneHook,
 	// this transform may be modified to apply an animation. See
@@ -6242,6 +6440,9 @@ void EffectsRenderer::MainSceneHook(const SceneCompData* scene)
 		_bExteriorConstantsCaptured = true;
 		_ExteriorConstants = _constants;
 	}
+
+	// The GI temporal filter's candidate motions (GIMotion.h)
+	CaptureGIMotion(scene);
 
 	// Procedural Lava
 	if (g_bProceduralLava && _bLastTextureSelectedNotNULL && _bHasMaterial && _lastTextureSelected->material.IsLava)

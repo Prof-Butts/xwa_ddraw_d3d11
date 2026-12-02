@@ -1,5 +1,5 @@
 /*
- * Ground Truth Ambient Occlusion (GTAO) with bent normals, used by ssao_type = PBR.
+ * Ground Truth Ambient Occlusion (GTAO) with bent normals, used by ssao_type = PBR_GI.
  * Licensed under the MIT license. See LICENSE.txt
  *
  * Based on "Practical Real-Time Strategies for Accurate Indirect Occlusion" (Jimenez et al.,
@@ -284,6 +284,13 @@ int SampleGeomLevel(float2 offset, int lastLevel)
 
 #ifdef GTAO_GI
 
+// normalize() that returns 0 for a zero vector instead of NaN
+float3 SafeNormalize(float3 v)
+{
+	const float len2 = dot(v, v);
+	return len2 > 1e-20 ? v * rsqrt(len2) : 0.0;
+}
+
 // The indirect light that sample S (at full-resolution pixel samplePx, read at mip level
 // level, see LoadSamplePos()) adds to the pixel at P, in a slice: sliceDir is the slice's
 // direction perpendicular to V, n the angle of the projected normal from V (positive towards
@@ -323,8 +330,11 @@ float3 GatherIndirect(float3 P, float3 S, int2 samplePx, int level, uint viewId,
 		sampleNormal = UnpackGeomNormal(LoadGeomMip(samplePx, level, viewId));
 	else
 		sampleNormal = LoadNormal(samplePx, viewId).xyz;
-	const float3 sampleN = normalize(float3(sampleNormal.x, sampleNormal.y, -sampleNormal.z));
-	const float facing = smoothstep(-0.1, 0.1, dot(sampleN, -normalize(delta)));
+	// Normalized without NaNs: in the normals' mips, opposite normals (the two sides of a thin
+	// panel, a corner) can average to 0, and normalize(0) is NaN, which the temporal filter
+	// would keep and spread. A zero normal faces halfway (facing = 0.5).
+	const float3 sampleN = SafeNormalize(float3(sampleNormal.x, sampleNormal.y, -sampleNormal.z));
+	const float facing = smoothstep(-0.1, 0.1, dot(sampleN, -SafeNormalize(delta)));
 
 	// Its bounce light, from the bounce light's pixel that covers samplePx. When the light has
 	// mips (gtao_light_mips: the emitters'), at the level with the same texel size as the
@@ -483,8 +493,10 @@ float4 main(PixelShaderInput input) : SV_TARGET
 	// float has 10 mantissa bits, so its step is at most 1/1024 of its magnitude.
 	const float3 absP = abs(P);
 	const float heightBias = gtao_height_bias * max(absP.z, max(absP.x, absP.y)) / 1024.0;
-	// The pattern is in this pass's pixels, so the 4x4 denoise filter averages it out
-	const float noise = Bayer4x4(outPx);
+	// The pattern is in this pass's pixels, so the 4x4 denoise filter averages it out. With the
+	// GI temporal filter, gtao_noise_offset changes it every frame (each 4x4 block still has all
+	// 16 values), so the history accumulates other directions.
+	const float noise = fmod(Bayer4x4(outPx) + gtao_noise_offset, 16.0);
 	const float noiseSlice = (noise + 0.5) / 16.0;
 	// A different order of the same 16 values, so the slice and step offsets don't line up
 	const float noiseStep = frac((noise * 5.0 + 0.5) / 16.0);

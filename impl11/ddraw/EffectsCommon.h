@@ -400,7 +400,7 @@ typedef struct PSShadingSystemCBStruct {
 	float ambient_tint[3];       // Multiplies the ambient light
 	// 1136 bytes
 	float albedo_floor;          // The albedo of black areas: dark colors are lifted to this
-	// Color grading, only used when ssao_type = PBR (pbr_grade_*). Neutral: all 1.
+	// Color grading, only used when ssao_type = PBR_GI (pbr_grade_*). Neutral: all 1.
 	float grade_contrast;        // Contrast around mid-gray, on the final colors
 	float grade_saturation;      // 0 = gray, 1 = unchanged
 	float gtao_enabled;          // 1 when the GTAO buffer (bent normal + AO) is bound to t1
@@ -414,7 +414,7 @@ typedef struct PSShadingSystemCBStruct {
 	float gtao_debug;            // pbr_gtao_debug: 0 off, 1 fine AO, 2 coarse AO, 3 both, 4 bent normal
 	float gtao_multibounce;      // Multi-bounce AO strength (pbr_gtao_multibounce), 0 when it's off
 	float gtao_light_occlusion;  // GTAO occlusion of the laser/dynamic lights (pbr_gtao_light_occlusion)
-	float unused_ss3;
+	float rt_debug;           // TEMPORARY (Ctrl+Alt+T): 1 shows the RT shadow mask's heat map
 	// 1200 bytes
 	float env_ambient_mult;      // pbr_cubemap_ambient: multiplies the cubemap's ambient light (AmbientInt)
 	float env_specular_mult;     // pbr_cubemap_specular: multiplies the cubemap's reflections (Specular)
@@ -437,11 +437,12 @@ typedef struct PSShadingSystemCBStruct {
 	// 1392 bytes
 	float gi_albedo;          // pbr_gi_albedo: how much the albedo tints the indirect light (1: physically correct, 0: none)
 	float gi_metallicity;     // pbr_gi_metallicity: how much the metallicity removes it (1: physically correct, 0: none)
-	float unused_ss8, unused_ss9;
+	float gi_filtered_shadow;  // pbr_gi_filtered_shadows: 1, the bounce light reads the filtered RT shadow mask (t24)
+	float gi_lava_intensity;  // pbr_gi_lava_intensity: multiplies the lava's light as an emitter (LAVA_EMITTER_MASK)
 	// 1408 bytes
 } PSShadingSystemCB;
 
-// The settings of the GTAO passes (ssao_type = PBR). See GTAOCBuffer.h.
+// The settings of the GTAO passes (ssao_type = PBR_GI). See GTAOCBuffer.h.
 typedef struct GTAOCBufferStruct {
 	float buffer_size[2];        // Size of the full-resolution buffers, in pixels
 	float radius;                // Meters
@@ -469,7 +470,43 @@ typedef struct GTAOCBufferStruct {
 	float geom_level;            // Denoise and GI filters: the level of _giGeomMipsBuf at their resolution; -1: none
 	float light_mips;            // Indirect light: 1 when the gathered light has mips (the emitters')
 	// 96 bytes
+	float noise_offset;          // Added to the gather's 4x4 noise pattern (0..15): changes every frame with the temporal filter
+	float unusedG[3];
+	// 112 bytes
 } GTAOCBuffer;
+
+// The indirect light's temporal filter (GITemporalCommon.h, register b13; GIMotion.h)
+typedef struct GITemporalCBufferStruct {
+	float attachedRow[3][4];   // The candidate motions: P_prev = (dot(row[i], float4(P, 1)))
+	float worldRow[3][4];
+	// 96 bytes
+	float attachedSphere[4];   // The attached object's center (metric camera space) and radius; radius <= 0: none
+	// 112 bytes
+	float worldValid;
+	float historyValid;
+	float giScale;
+	float debugMode;
+	// 128 bytes
+	float fullSize[2];
+	float histSize[2];
+	// 144 bytes
+	float depthTolerance;
+	float vrMode;
+	float temporalWeight;      // How much of the history is kept (pbr_gi_temporal_weight)
+	float accumulate;          // 1: blend with the history (pbr_gi_temporal); 0: pass the light through
+	// 160 bytes
+	float prevProj[4];         // Flat mode: projectionValue1, projectionDeltaX, projectionDeltaY
+	float prevViewportScale[4];
+	float curProj[4];
+	float curViewportScale[4];
+	// 224 bytes
+	float prevViewport[4];     // The scene's viewport: TopLeftX, TopLeftY, Width, Height (pixels)
+	float curViewport[4];
+	// 256 bytes
+	float prevProjView[2][16]; // VR: projEyeMatrix[eye] * view matrix (Matrix4 layout)
+	float curProjView[2][16];
+	// 512 bytes
+} GITemporalCBuffer;
 
 typedef struct RTConstantsBufferStruct {
 	uint32_t bRTEnable;
@@ -516,7 +553,8 @@ typedef struct {
 	/* Bitfields */
 	uint32_t bBlastMark   : 1;
 	uint32_t bLinearBloom : 1;
-	uint32_t UnusedBits   : 22;
+	uint32_t bGrayscale   : 1; // SPECIAL_CONTROL_GRAYSCALE_BIT: OnlyGrayscale (Ctrl+W), kept when ExclusiveMask changes
+	uint32_t UnusedBits   : 21;
 } special_control_bitfield;
 
 // See PixelShaderTextureCommon.h for an explanation of these settings

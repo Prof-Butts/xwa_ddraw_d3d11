@@ -78,8 +78,6 @@ PixelShaderOutput main(PixelShaderInput input)
 	float4 texelColor = AuxColor * texture0.Sample(sampler0, UV);
 	if (bIsBlastMark)
 		texelColor = texture0.Sample(sampler0, (input_tex * 0.35) + 0.3);
-	//if (ExclusiveMask == SPECIAL_CONTROL_GRAYSCALE)
-	//	texelColor.rgb = float3(0.7, 0.7, 0.7);
 
 	const bool uvActive = uvSrc0.x <= input_tex.x && input_tex.x <= uvSrc1.x &&
 			              uvSrc0.y <= input_tex.y && input_tex.y <= uvSrc1.y;
@@ -126,6 +124,11 @@ PixelShaderOutput main(PixelShaderInput input)
 		// requires the gamma compensation to be done here...
 		//alpha = sqrt(alpha);
 	}
+
+	// Grayscale (Ctrl+W): like XwaD3dPixelShader, the opaque parts lose their color; the light
+	// texture below still applies. After the alpha, which BLACK_TO_ALPHA takes from the color.
+	if ((special_control & SPECIAL_CONTROL_GRAYSCALE_BIT) != 0 && alpha >= 0.95)
+		texelColor.rgb = float3(0.7, 0.7, 0.7);
 
 	float4 texelColorLight = AuxColorLight * texture1.Sample(sampler0, UV);
 	float  alphaLight = texelColorLight.a;
@@ -190,8 +193,11 @@ PixelShaderOutput main(PixelShaderInput input)
 		// Write an emissive material where there's bloom:
 		output.ssaoMask.r = 0;
 		if (!bLinearBloom) output.ssMask.ba = bloom_alpha;
-		// Replace the current color with the lightmap color, where appropriate:
-		output.color.rgb = lerp(output.color.rgb, colorLight, alphaLight);
+		// Replace the current color with the lightmap color, where appropriate. In grayscale
+		// (Ctrl+W), only where it's bright (bloom_alpha), like XwaD3dPixelShader: many animated
+		// light maps have alpha almost everywhere, and their dark parts covered the gray surface.
+		const float lightBlend = (special_control & SPECIAL_CONTROL_GRAYSCALE_BIT) != 0 ? bloom_alpha : alphaLight;
+		output.color.rgb = lerp(output.color.rgb, colorLight, lightBlend);
 		//output.color.a = max(output.color.a, alphaLight);
 		// Apply the bloom strength to this lightmap
 		output.bloom.rgb *= fBloomStrength;

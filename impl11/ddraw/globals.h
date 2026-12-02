@@ -160,6 +160,8 @@ extern float g_fPBRGIRadius, g_fPBRGIMaxRadius;
 extern float g_fPBRGIIntensity;
 // pbr_gi_emitter_boost: multiplies the light of the emitters (lights, engine glows) that bounces
 extern float g_fPBRGIEmitterBoost;
+// pbr_gi_lava_intensity: multiplies the lava's light as an emitter, on top of the boost
+extern float g_fPBRGILavaIntensity;
 // pbr_gi_blur_radius: the radius of the indirect light's wider filter (quarter-res pixels, 0: off)
 extern int g_iPBRGIBlurRadius;
 // pbr_gi_emitters: the emitters' light gets its own buffer and gather, at 1 / pbr_gi_emitter_scale
@@ -170,6 +172,12 @@ extern int g_iPBRGIEmitterScale, g_iPBRGIEmitterSlices, g_iPBRGIEmitterSteps, g_
 extern bool g_bPBRGIEmitterMips;
 extern float g_fPBRGIEmitterMipOffset;
 extern bool g_bPBRGIMips;
+extern bool g_bPBRGITemporal;
+extern float g_fPBRGITemporalWeight;
+extern bool g_bPBRGIEmitterTemporal;
+extern float g_fPBRGIEmitterTemporalWeight;
+extern bool g_bPBRGIFilteredShadows;
+extern int g_iRTDiagMode;
 extern float g_fPBRGIAlbedo, g_fPBRGIMetallicity;
 extern float g_fPBRGIMipOffset;
 extern float g_fPBRGIEmitterRadius, g_fPBRGIEmitterMaxRadius;

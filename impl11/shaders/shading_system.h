@@ -39,7 +39,7 @@ cbuffer ConstantBuffer : register(b4)
 	float3 ambient_tint;      // Multiplies the ambient light
 	// 1136 bytes
 	float albedo_floor;       // The albedo of black areas (linear): dark colors are lifted to this
-	// Color grading, only used when ssao_type = PBR (pbr_grade_*). Neutral: all 1.
+	// Color grading, only used when ssao_type = PBR_GI (pbr_grade_*). Neutral: all 1.
 	float grade_contrast;     // Contrast around mid-gray, on the final colors
 	float grade_saturation;   // 0 = gray, 1 = unchanged
 	float gtao_enabled;       // 1 when the GTAO buffer (bent normal + AO) is bound to t1
@@ -53,7 +53,7 @@ cbuffer ConstantBuffer : register(b4)
 	float gtao_debug;         // pbr_gtao_debug: 0 off, 1 fine AO, 2 coarse AO, 3 both, 4 bent normal
 	float gtao_multibounce;   // Multi-bounce AO strength (pbr_gtao_multibounce), 0 when it's off
 	float gtao_light_occlusion; // GTAO occlusion of the laser/dynamic lights (pbr_gtao_light_occlusion)
-	float unused_ss3;
+	float rt_debug;           // TEMPORARY (Ctrl+Alt+T): 1 shows the RT shadow mask's heat map
 	// 1200 bytes
 	float env_ambient_mult;   // pbr_cubemap_ambient: multiplies the cubemap's ambient light (AmbientInt)
 	float env_specular_mult;  // pbr_cubemap_specular: multiplies the cubemap's reflections (Specular)
@@ -76,6 +76,7 @@ cbuffer ConstantBuffer : register(b4)
 	// 1392 bytes
 	float gi_albedo;          // pbr_gi_albedo: how much the albedo tints the indirect light (1: physically correct, 0: none)
 	float gi_metallicity;     // pbr_gi_metallicity: how much the metallicity removes it (1: physically correct, 0: none)
-	float unused_ss8, unused_ss9;
+	float gi_filtered_shadow;  // pbr_gi_filtered_shadows: 1, the bounce light reads the filtered RT shadow mask (t24)
+	float gi_lava_intensity;  // pbr_gi_lava_intensity: multiplies the lava's light as an emitter (LAVA_EMITTER_MASK)
 	// 1408 bytes
 };

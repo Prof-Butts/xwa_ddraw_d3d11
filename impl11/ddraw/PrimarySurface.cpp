@@ -4841,8 +4841,8 @@ void PrimarySurface::DeferredPass()
 	// Deferred pass, Left Image
 	{
 		g_GTAOGPUTimer.Mark(context, GTAO_TIMER_LIGHTING);
-		// The soft-shadow filter ran at the start of this pass (bSoftShadowPass)
-		resources->InitPixelShader(GetDeferredShadingPS(resources));
+		// The pixel shader was set above, after the soft-shadow filter, GI and GTAO passes:
+		// the deferred shading, or the headlights in missions that turn them on
 		// input: offscreenAsInput (resolved here), normBuf
 		// output: offscreenBuf, bloomMask
 		viewport.TopLeftX = 0.0f;

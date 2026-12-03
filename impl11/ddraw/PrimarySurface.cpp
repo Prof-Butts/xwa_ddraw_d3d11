@@ -13064,7 +13064,9 @@ HRESULT PrimarySurface::Flip(
 			// Adding g_bCustomFOVApplied to condition below prevents this effect from getting rendered 
 			// on the first frame (sometimes it can happen and it's quite visible/ugly)
 			if (g_bCustomFOVApplied && g_bEnableSpeedShader && !*g_playerInHangar && !g_bMapMode &&
-				(!bExternalCamera || (bExternalCamera && *g_playerIndex == cameraObjIdx)) &&
+				// In external view, only when the camera is on the player's craft. Camera.CraftIndex is an
+				// object index, so it's compared with the player's objectIndex (not with *g_playerIndex)
+				(!bExternalCamera || PlayerDataTable[*g_playerIndex].objectIndex == cameraObjIdx) &&
 				(g_HyperspacePhaseFSM == HS_INIT_ST || g_HyperspacePhaseFSM == HS_POST_HYPER_EXIT_ST) &&
 				FlyByCameraTime == 0)
 			{

@@ -1,0 +1,358 @@
+/*
+ * Volumetric clouds: settings, drift and noise textures. See Clouds.h and CloudsCommon.h.
+ *
+ * The settings live in the mission's .ini, like the [SkyBoxes] (CubeMaps): AllRegions<Key> sets
+ * the default for every region and Region<N><Key> overrides it for region N (0..3). Most regions
+ * have no clouds: Enabled defaults to 0.
+ *
+ *   [Clouds]
+ *   Region1Enabled    = 1
+ *   Region1Color      = 0.9, 0.85, 1.0  ; The cloud's color (also a single value: gray)
+ *   Region1Brightness = 0.6             ; Step 1: the flat light's intensity
+ *   Region1Size       = 400             ; m: the size of the cloud shapes
+ *   Region1Opacity    = 0.6             ; 0..1: how much light 100 m of full-density cloud blocks
+ *   Region1Coverage   = 0.35            ; 0..1: the fraction of space that is cloud
+ *   Region1Softness   = 0.15            ; 0..1: how fuzzy the edges are
+ *   Region1Detail     = 0.5             ; 0..1: how much the small noise erodes the edges
+ *   Region1DetailSize = 50              ; m: the size of that small noise
+ *   Region1Range      = 3000            ; m: how far the clouds are drawn (they fade out before it)
+ *   Region1Drift      = 0, 0, 0         ; m/s: wind, in XWA's world axes (Z up)
+ *   AllRegionsSteps   = 48              ; Samples per ray (temporary: quality goes to SSAO.cfg later)
+ */
+#include "common.h"
+#include "globals.h"
+#include "Clouds.h"
+#include "hook_config.h"
+#include "XWAFramework.h"
+#include <vector>
+#include <algorithm>
+#include <cmath>
+
+namespace
+{
+	struct CloudRegionSettings
+	{
+		bool  enabled = false;
+		float color[3] = { 1.0f, 1.0f, 1.0f };
+		float brightness = 0.6f;
+		float size = 400.0f;
+		float opacity = 0.6f;
+		float coverage = 0.35f;
+		float softness = 0.15f;
+		float detail = 0.5f;
+		float detailSize = 50.0f;
+		float range = 3000.0f;
+		float drift[3] = { 0.0f, 0.0f, 0.0f };
+		float steps = 48.0f;
+	};
+
+	// The base texture's tile holds BASE_CELLS cloud shapes along each axis (its lowest noise
+	// frequency), so the tile is BASE_CELLS * Size meters. The same for the detail.
+	constexpr int BASE_CELLS = 4;
+	constexpr int DETAIL_CELLS = 4;
+	constexpr int BASE_RES = 64;
+	constexpr int DETAIL_RES = 32;
+
+	CloudRegionSettings s_regions[MAX_MISSION_REGIONS];
+	int s_missionIndex = -2;
+	std::string s_missionName;
+	bool s_reload = false;
+	double s_driftOfs[3] = { 0.0, 0.0, 0.0 }; // m: how far the clouds have drifted
+	LARGE_INTEGER s_lastTime = {};
+
+	ComPtr<ID3D11ShaderResourceView> s_baseSRV, s_detailSRV;
+	ComPtr<ID3D11SamplerState> s_sampler;
+	bool s_noiseFailed = false;
+
+	std::string Key(int region, const char* name)
+	{
+		return (region < 0 ? std::string("AllRegions") : "Region" + std::to_string(region)) + name;
+	}
+
+	float GetFloat(const std::vector<std::string>& lines, int region, const char* name, float allRegions)
+	{
+		return GetFileKeyValueFloat(lines, Key(region, name), allRegions);
+	}
+
+	// "r, g, b", or a single value for all three
+	void GetVec3(const std::vector<std::string>& lines, int region, const char* name, float out[3])
+	{
+		const std::string s = GetFileKeyValue(lines, Key(region, name));
+		if (s.empty())
+			return;
+		float v[3];
+		const int n = sscanf_s(s.c_str(), "%f , %f , %f", &v[0], &v[1], &v[2]);
+		if (n == 3)
+			for (int i = 0; i < 3; i++) out[i] = v[i];
+		else if (n == 1)
+			for (int i = 0; i < 3; i++) out[i] = v[0];
+	}
+
+	void ReadSettings(const std::vector<std::string>& lines, int region, const CloudRegionSettings& def,
+		CloudRegionSettings& s)
+	{
+		s = def;
+		s.enabled    = GetFloat(lines, region, "Enabled", def.enabled ? 1.0f : 0.0f) != 0.0f;
+		GetVec3(lines, region, "Color", s.color);
+		s.brightness = max(0.0f, GetFloat(lines, region, "Brightness", def.brightness));
+		s.size       = max(1.0f, GetFloat(lines, region, "Size", def.size));
+		s.opacity    = min(max(GetFloat(lines, region, "Opacity", def.opacity), 0.0f), 0.9999f);
+		s.coverage   = min(max(GetFloat(lines, region, "Coverage", def.coverage), 0.0f), 1.0f);
+		s.softness   = min(max(GetFloat(lines, region, "Softness", def.softness), 0.0f), 1.0f);
+		s.detail     = min(max(GetFloat(lines, region, "Detail", def.detail), 0.0f), 1.0f);
+		s.detailSize = max(0.1f, GetFloat(lines, region, "DetailSize", def.detailSize));
+		s.range      = max(10.0f, GetFloat(lines, region, "Range", def.range));
+		GetVec3(lines, region, "Drift", s.drift);
+		s.steps      = min(max(GetFloat(lines, region, "Steps", def.steps), 4.0f), 128.0f);
+	}
+
+	void LoadSettings()
+	{
+		for (int i = 0; i < MAX_MISSION_REGIONS; i++)
+			s_regions[i] = CloudRegionSettings();
+		s_driftOfs[0] = s_driftOfs[1] = s_driftOfs[2] = 0.0;
+
+		if (xwaMissionFileName == nullptr || xwaMissionFileName[0] == 0)
+			return;
+		std::string mission = xwaMissionFileName;
+		const size_t dot = mission.find_last_of('.');
+		mission = mission.substr(0, dot) + ".ini";
+		const auto lines = GetFileLines(mission, "Clouds");
+		if (lines.size() == 0)
+			return;
+
+		CloudRegionSettings all;
+		ReadSettings(lines, -1, CloudRegionSettings(), all);
+		for (int i = 0; i < MAX_MISSION_REGIONS; i++)
+		{
+			ReadSettings(lines, i, all, s_regions[i]);
+			if (s_regions[i].enabled)
+				log_debug("[DBG] [CLOUDS] %s, region %d: size %0.0f m, coverage %0.2f, opacity %0.2f, range %0.0f m",
+					mission.c_str(), i, s_regions[i].size, s_regions[i].coverage, s_regions[i].opacity, s_regions[i].range);
+		}
+	}
+
+	// ---- Tileable noise (the textures wrap, so every lattice coordinate is taken modulo freq) ----
+
+	inline uint32_t Hash(uint32_t x, uint32_t y, uint32_t z, uint32_t seed)
+	{
+		uint32_t h = seed ^ (x * 0x8DA6B343u) ^ (y * 0xD8163841u) ^ (z * 0xCB1AB31Fu);
+		h ^= h >> 16; h *= 0x7FEB352Du;
+		h ^= h >> 15; h *= 0x846CA68Bu;
+		h ^= h >> 16;
+		return h;
+	}
+
+	inline float Rand01(uint32_t h) { return (h >> 8) * (1.0f / 16777216.0f); }
+	inline int Wrap(int i, int n) { const int m = i % n; return m < 0 ? m + n : m; }
+
+	// Worley (cellular) noise: 1 at the feature points, 0 a cell or more away. p in [0,1)^3.
+	float Worley(float px, float py, float pz, int freq, uint32_t seed)
+	{
+		const float x = px * freq, y = py * freq, z = pz * freq;
+		const int cx = (int)floorf(x), cy = (int)floorf(y), cz = (int)floorf(z);
+		float best = 1e9f;
+		for (int dz = -1; dz <= 1; dz++)
+			for (int dy = -1; dy <= 1; dy++)
+				for (int dx = -1; dx <= 1; dx++)
+				{
+					const int ix = cx + dx, iy = cy + dy, iz = cz + dz;
+					const uint32_t h = Hash(Wrap(ix, freq), Wrap(iy, freq), Wrap(iz, freq), seed);
+					const float fx = ix + Rand01(h) - x;
+					const float fy = iy + Rand01(Hash(h, 1, 2, seed)) - y;
+					const float fz = iz + Rand01(Hash(h, 3, 4, seed)) - z;
+					best = min(best, fx * fx + fy * fy + fz * fz);
+				}
+		return 1.0f - min(sqrtf(best), 1.0f);
+	}
+
+	inline float Grad(int ix, int iy, int iz, float fx, float fy, float fz, int freq, uint32_t seed)
+	{
+		// The 12 cube-edge gradients of Perlin's improved noise (4 repeated)
+		const uint32_t h = Hash(Wrap(ix, freq), Wrap(iy, freq), Wrap(iz, freq), seed) & 15;
+		const float u = h < 8 ? fx : fy;
+		const float v = h < 4 ? fy : ((h == 12 || h == 14) ? fx : fz);
+		return ((h & 1) ? -u : u) + ((h & 2) ? -v : v);
+	}
+
+	inline float Fade(float t) { return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f); }
+	inline float Lerp(float a, float b, float t) { return a + (b - a) * t; }
+
+	// Perlin (gradient) noise, about -1..1. p in [0,1)^3.
+	float Perlin(float px, float py, float pz, int freq, uint32_t seed)
+	{
+		const float x = px * freq, y = py * freq, z = pz * freq;
+		const int ix = (int)floorf(x), iy = (int)floorf(y), iz = (int)floorf(z);
+		const float fx = x - ix, fy = y - iy, fz = z - iz;
+		const float u = Fade(fx), v = Fade(fy), w = Fade(fz);
+		const float x00 = Lerp(Grad(ix, iy, iz, fx, fy, fz, freq, seed), Grad(ix + 1, iy, iz, fx - 1, fy, fz, freq, seed), u);
+		const float x10 = Lerp(Grad(ix, iy + 1, iz, fx, fy - 1, fz, freq, seed), Grad(ix + 1, iy + 1, iz, fx - 1, fy - 1, fz, freq, seed), u);
+		const float x01 = Lerp(Grad(ix, iy, iz + 1, fx, fy, fz - 1, freq, seed), Grad(ix + 1, iy, iz + 1, fx - 1, fy, fz - 1, freq, seed), u);
+		const float x11 = Lerp(Grad(ix, iy + 1, iz + 1, fx, fy - 1, fz - 1, freq, seed), Grad(ix + 1, iy + 1, iz + 1, fx - 1, fy - 1, fz - 1, freq, seed), u);
+		return Lerp(Lerp(x00, x10, v), Lerp(x01, x11, v), w);
+	}
+
+	// The base shape: Perlin-Worley (billowy Perlin, carved into round cells by Worley), then
+	// equalized so that its values are spread evenly over 0..1: the fraction of space above
+	// 1 - c is exactly c, which makes Coverage a true fraction.
+	std::vector<uint8_t> MakeBaseNoise()
+	{
+		const int n = BASE_RES, count = n * n * n;
+		std::vector<float> v(count);
+		for (int k = 0; k < n; k++)
+			for (int j = 0; j < n; j++)
+				for (int i = 0; i < n; i++)
+				{
+					const float x = (i + 0.5f) / n, y = (j + 0.5f) / n, z = (k + 0.5f) / n;
+					const int f = BASE_CELLS;
+					float p = (Perlin(x, y, z, f, 11) + 0.5f * Perlin(x, y, z, 2 * f, 12) +
+						0.25f * Perlin(x, y, z, 4 * f, 13)) / 1.75f;
+					p = p * 0.5f + 0.5f;
+					const float w = 0.625f * Worley(x, y, z, f, 21) + 0.25f * Worley(x, y, z, 2 * f, 22) +
+						0.125f * Worley(x, y, z, 4 * f, 23);
+					// remap(p, w - 1, 1, 0, 1)
+					v[(k * n + j) * n + i] = min(max((p - (w - 1.0f)) / (2.0f - w), 0.0f), 1.0f);
+				}
+		std::vector<int> order(count);
+		for (int i = 0; i < count; i++) order[i] = i;
+		std::sort(order.begin(), order.end(), [&v](int a, int b) { return v[a] < v[b]; });
+		std::vector<uint8_t> out(count);
+		for (int r = 0; r < count; r++)
+			out[order[r]] = (uint8_t)(255.0f * r / (count - 1) + 0.5f);
+		return out;
+	}
+
+	// The detail: Worley, normalized to 0..1
+	std::vector<uint8_t> MakeDetailNoise()
+	{
+		const int n = DETAIL_RES, count = n * n * n;
+		std::vector<float> v(count);
+		float lo = 1e9f, hi = -1e9f;
+		for (int k = 0; k < n; k++)
+			for (int j = 0; j < n; j++)
+				for (int i = 0; i < n; i++)
+				{
+					const float x = (i + 0.5f) / n, y = (j + 0.5f) / n, z = (k + 0.5f) / n;
+					const float w = 0.75f * Worley(x, y, z, DETAIL_CELLS, 31) + 0.25f * Worley(x, y, z, 2 * DETAIL_CELLS, 32);
+					v[(k * n + j) * n + i] = w;
+					lo = min(lo, w);
+					hi = max(hi, w);
+				}
+		std::vector<uint8_t> out(count);
+		const float s = hi > lo ? 1.0f / (hi - lo) : 0.0f;
+		for (int i = 0; i < count; i++)
+			out[i] = (uint8_t)(255.0f * (v[i] - lo) * s + 0.5f);
+		return out;
+	}
+
+	bool CreateTexture3D(ID3D11Device* device, int n, const std::vector<uint8_t>& data, ComPtr<ID3D11ShaderResourceView>& srv)
+	{
+		D3D11_TEXTURE3D_DESC desc = {};
+		desc.Width = desc.Height = desc.Depth = n;
+		desc.MipLevels = 1;
+		desc.Format = DXGI_FORMAT_R8_UNORM;
+		desc.Usage = D3D11_USAGE_IMMUTABLE;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		D3D11_SUBRESOURCE_DATA init = {};
+		init.pSysMem = data.data();
+		init.SysMemPitch = n;
+		init.SysMemSlicePitch = n * n;
+		ComPtr<ID3D11Texture3D> tex;
+		if (FAILED(device->CreateTexture3D(&desc, &init, tex.GetAddressOf())))
+			return false;
+		return SUCCEEDED(device->CreateShaderResourceView(tex.Get(), nullptr, srv.GetAddressOf()));
+	}
+}
+
+void RequestCloudsReload()
+{
+	s_reload = true;
+}
+
+bool UpdateClouds(int region)
+{
+	if (missionIndexLoaded == nullptr || xwaMissionFileName == nullptr)
+		return false;
+	if (*missionIndexLoaded != s_missionIndex || s_missionName != xwaMissionFileName || s_reload)
+	{
+		s_missionIndex = *missionIndexLoaded;
+		s_missionName = xwaMissionFileName;
+		s_reload = false;
+		LoadSettings();
+	}
+
+	// The drift, with the real time since the last frame (at most 1/4 s, so a pause or a
+	// loading screen doesn't make the clouds jump)
+	LARGE_INTEGER now, freq;
+	QueryPerformanceCounter(&now);
+	QueryPerformanceFrequency(&freq);
+	double dt = s_lastTime.QuadPart != 0 ? (double)(now.QuadPart - s_lastTime.QuadPart) / freq.QuadPart : 0.0;
+	s_lastTime = now;
+	dt = min(max(dt, 0.0), 0.25);
+
+	if (region < 0 || region >= MAX_MISSION_REGIONS || !s_regions[region].enabled)
+		return false;
+	for (int i = 0; i < 3; i++)
+		s_driftOfs[i] += s_regions[region].drift[i] * dt;
+	return true;
+}
+
+void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3])
+{
+	const CloudRegionSettings& s = s_regions[region];
+	const double baseTile = (double)BASE_CELLS * s.size;
+	const double detailTile = (double)DETAIL_CELLS * s.detailSize;
+	for (int i = 0; i < 3; i++)
+	{
+		// The density at a world point P is the noise at P - drift. Everything is wrapped in
+		// double precision, so the shader only sees small offsets even 50,000 km from the origin.
+		const double p = camPos[i] / 40.96 - s_driftOfs[i];
+		const double ob = p / baseTile, od = p / detailTile;
+		cb.baseOrigin[i] = (float)(ob - floor(ob));
+		cb.detailOrigin[i] = (float)(od - floor(od));
+		cb.cloudColor[i] = s.color[i] * s.brightness;
+	}
+	cb.baseInvTile = (float)(1.0 / baseTile);
+	cb.detailInvTile = (float)(1.0 / detailTile);
+	cb.cloudSteps = s.steps;
+	cb.coverage = s.coverage;
+	cb.softness = s.softness;
+	cb.detail = s.detail;
+	// Opacity: the fraction of light that 100 m of full-density cloud blocks
+	cb.extinction = (float)(-log(1.0 - s.opacity) / 100.0);
+	cb.range = s.range;
+	cb.rangeFadeStart = 0.75f * s.range;
+}
+
+bool GetCloudsNoise(ID3D11Device* device, ID3D11ShaderResourceView** baseSRV,
+	ID3D11ShaderResourceView** detailSRV, ID3D11SamplerState** sampler)
+{
+	if (s_noiseFailed)
+		return false;
+	if (s_baseSRV == nullptr || s_detailSRV == nullptr || s_sampler == nullptr)
+	{
+		LARGE_INTEGER t0, t1, freq;
+		QueryPerformanceCounter(&t0);
+		const bool ok = CreateTexture3D(device, BASE_RES, MakeBaseNoise(), s_baseSRV) &&
+			CreateTexture3D(device, DETAIL_RES, MakeDetailNoise(), s_detailSRV);
+		D3D11_SAMPLER_DESC sd = {};
+		sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+		sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+		sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+		sd.MaxLOD = D3D11_FLOAT32_MAX;
+		if (!ok || FAILED(device->CreateSamplerState(&sd, s_sampler.GetAddressOf())))
+		{
+			log_debug("[DBG] [CLOUDS] Could not create the noise textures");
+			s_noiseFailed = true;
+			return false;
+		}
+		QueryPerformanceCounter(&t1);
+		QueryPerformanceFrequency(&freq);
+		log_debug("[DBG] [CLOUDS] Noise textures created in %0.1f ms",
+			1000.0 * (t1.QuadPart - t0.QuadPart) / freq.QuadPart);
+	}
+	*baseSRV = s_baseSRV.Get();
+	*detailSRV = s_detailSRV.Get();
+	*sampler = s_sampler.Get();
+	return true;
+}

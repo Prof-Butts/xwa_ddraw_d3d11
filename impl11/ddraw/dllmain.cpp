@@ -58,6 +58,7 @@ extern bool g_bUseCentroids;
 void RenderEngineGlowHook(void* A4, int A8, void* textureSurface, uint32_t A10, uint32_t A14);
 char RenderBackdropsHook();
 void ReloadCubeMapData();
+void RequestCloudsReload(); // Clouds.h
 void CubeMapEditResetAngles();
 void CubeMapEditResetRUF();
 void CubeMapEditIncrAngX(float mult, bool overlay);
@@ -845,7 +846,10 @@ LRESULT CALLBACK MyWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam
 				g_bCustomFOVApplied = false;
 				LoadVRParams();
 				if (g_bEnableDeveloperMode)
+				{
 					ReloadCubeMapData();
+					RequestCloudsReload(); // The mission's [Clouds] settings
+				}
 				return 0;
 			
 			// Ctrl+Alt+W

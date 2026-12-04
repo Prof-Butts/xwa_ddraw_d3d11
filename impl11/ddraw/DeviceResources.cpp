@@ -117,6 +117,8 @@
 #include "../Debug/GITemporalVR.h"
 #include "../Debug/FogGrid.h"
 #include "../Debug/FogGridVR.h"
+#include "../Debug/Clouds.h"
+#include "../Debug/CloudsVR.h"
 #include "../Debug/GTAOBitmask.h"
 #include "../Debug/GTAOBitmaskVR.h"
 #include "../Debug/GIDenoise.h"
@@ -233,6 +235,8 @@
 #include "../Release/GITemporalVR.h"
 #include "../Release/FogGrid.h"
 #include "../Release/FogGridVR.h"
+#include "../Release/Clouds.h"
+#include "../Release/CloudsVR.h"
 #include "../Release/GTAOBitmask.h"
 #include "../Release/GTAOBitmaskVR.h"
 #include "../Release/GIDenoise.h"
@@ -4725,6 +4729,12 @@ HRESULT DeviceResources::LoadMainResources()
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_FogGridVR, sizeof(g_FogGridVR), nullptr, &_fogGridPS_VR)))
 		return hr;
 
+	// Volumetric clouds
+	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_Clouds, sizeof(g_Clouds), nullptr, &_cloudsPS)))
+		return hr;
+	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsVR, sizeof(g_CloudsVR), nullptr, &_cloudsPS_VR)))
+		return hr;
+
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))
 		return hr;
 
@@ -5276,6 +5286,12 @@ HRESULT DeviceResources::LoadResources()
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_FogGridVR, sizeof(g_FogGridVR), nullptr, &_fogGridPS_VR)))
 		return hr;
 
+	// Volumetric clouds
+	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_Clouds, sizeof(g_Clouds), nullptr, &_cloudsPS)))
+		return hr;
+	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsVR, sizeof(g_CloudsVR), nullptr, &_cloudsPS_VR)))
+		return hr;
+
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))
 		return hr;
 
@@ -5614,6 +5630,12 @@ HRESULT DeviceResources::LoadResources()
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_fogGridConstantBuffer)))
 		return hr;
 
+	// Volumetric clouds
+	constantBufferDesc.ByteWidth = 320;
+	static_assert(sizeof(CloudsCBuffer) == 320, "sizeof(CloudsCBuffer) must be 320");
+	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_cloudsConstantBuffer)))
+		return hr;
+
 	// Create the constant buffer for the main pixel shader
 	constantBufferDesc.ByteWidth = 32;
 	static_assert(sizeof(MainShadersCBuffer) == 32, "sizeof(MainShadersCBStruct) must be 32");
@@ -5915,6 +5937,13 @@ void DeviceResources::InitPSConstantBufferFogGrid(const FogGridCBuffer* psCBuffe
 {
 	this->_d3dDeviceContext->UpdateSubresource(this->_fogGridConstantBuffer.Get(), 0, nullptr, psCBuffer, 0, 0);
 	this->_d3dDeviceContext->PSSetConstantBuffers(13, 1, this->_fogGridConstantBuffer.GetAddressOf());
+}
+
+// Shares b13 with the other full-screen passes that use it: each one binds its own buffer
+void DeviceResources::InitPSConstantBufferClouds(const CloudsCBuffer* psCBuffer)
+{
+	this->_d3dDeviceContext->UpdateSubresource(this->_cloudsConstantBuffer.Get(), 0, nullptr, psCBuffer, 0, 0);
+	this->_d3dDeviceContext->PSSetConstantBuffers(13, 1, this->_cloudsConstantBuffer.GetAddressOf());
 }
 
 void DeviceResources::InitVSConstantBuffer2D(ID3D11Buffer** buffer, const float parallax,

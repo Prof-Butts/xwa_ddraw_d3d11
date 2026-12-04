@@ -56,31 +56,7 @@ struct PixelShaderInput
 #endif
 };
 
-// The view ray through pixel px, in the camera's axes (X right, Y up, Z forward), normalized
-float3 ViewRay(float2 px, uint viewId)
-{
-	float3 d;
-	if (vrMode > 0.5)
-	{
-		// The eye's projection maps to the whole eye buffer (see SceneViewport() in GITemporalCommon.h).
-		// Two points along the ray, so that an eye offset in the projection doesn't matter.
-		const float2 ndc = float2(px.x / fullSize.x * 2.0 - 1.0, 1.0 - px.y / fullSize.y * 2.0);
-		const float4 a = mul(invProjEye[viewId], float4(ndc, 0.25, 1.0));
-		const float4 b = mul(invProjEye[viewId], float4(ndc, 0.75, 1.0));
-		d = b.xyz / b.w - a.xyz / a.w;
-		d.z = -d.z; // The vertex shaders flip Z before the eye's projection
-	}
-	else
-	{
-		// The inverse of ProjectFlat() in GITemporalCommon.h
-		const float2 ndc = float2((px.x - viewport.x) / viewport.z * 2.0 - 1.0,
-		                          1.0 - (px.y - viewport.y) / viewport.w * 2.0);
-		const float2 xy = (ndc / vpScale.z - float2(-1.0, 1.0)) / vpScale.xy;
-		const float2 s = (xy - proj.yz) / proj.x; // Popt.xy / Popt.z, OPT scale (Y down)
-		d = float3(s.x, -s.y, 1.0);
-	}
-	return normalize(d);
-}
+#include "WorldRayCommon.h"
 
 #define FOG_GRID_MAX_PLANES 12
 
@@ -117,12 +93,10 @@ float4 main(PixelShaderInput input) : SV_TARGET
 	const uint viewId = input.viewId;
 #else
 	const uint viewId = 0;
-	// Flat mode: only inside the scene's viewport
-	if (any(input.pos.xy < viewport.xy) || any(input.pos.xy >= viewport.xy + viewport.zw))
-		return float4(0.0, 0.0, 0.0, 0.0);
 #endif
-	const float3 dv = ViewRay(input.pos.xy, viewId);
-	const float3 d = float3(dot(viewToWorld[0].xyz, dv), dot(viewToWorld[1].xyz, dv), dot(viewToWorld[2].xyz, dv));
+	if (OutsideSceneViewport(input.pos.xy))
+		return float4(0.0, 0.0, 0.0, 0.0);
+	const float3 d = WorldRay(input.pos.xy, viewId);
 
 	// The nearest surface along this pixel hides the lines behind it. The background is cleared
 	// to (0, 0, 32000, 0) (Direct3DDevice.cpp), and surfaces write their coverage in w.

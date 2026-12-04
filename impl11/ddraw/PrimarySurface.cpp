@@ -32,6 +32,7 @@
 #include "LBVH.h"
 #include "GPUTimer.h"
 #include "GIMotion.h"
+#include "Clouds.h"
 #include <algorithm>
 #include <DirectXPackedVector.h>
 
@@ -8449,28 +8450,16 @@ void PrimarySurface::RenderSpeedEffect()
 }
 
 /*
- * TEMPORARY (fog, step 2): a world-anchored grid (FogGridCommon.h), lines every 100 m colored
- * by direction (X red, Y green, Z blue), added to the offscreen buffer. It checks that the
- * camera's world position (Camera.Position*) and orientation (GetSpeedEffectMatrices()) are
- * right in every view: the lines must stay put when the camera turns and stream past when the
- * craft moves. Toggled with Ctrl+Alt+B (developer mode). Flat and SteamVR only.
+ * The view ray's fields of a world-space pass's constant buffer (WorldRayCommon.h): the
+ * scene's projection, captured with the first 3D draw of the frame (GIMotion.h), and the
+ * camera's orientation in the world from the speed effect's matrices. False if there's no
+ * projection yet this frame.
  */
-void PrimarySurface::RenderFogGridTest()
+template<class CB> static bool FillWorldRayCB(CB& cb, DeviceResources* resources)
 {
-	auto& resources = this->_deviceResources;
-	auto& context = resources->_d3dDeviceContext;
-	// The scene's projection, captured with the first 3D draw of the frame (GIMotion.h)
 	const GIProjection& p = g_GIMotionCur.proj;
-	ID3D11PixelShader* ps = g_bUseSteamVR ? resources->_fogGridPS_VR.Get() : resources->_fogGridPS.Get();
-	if (!p.valid || ps == nullptr || (g_bEnableVR && !g_bUseSteamVR))
-		return;
-
-	resources->BeginAnnotatedEvent(L"RenderFogGridTest");
-	SaveContext();
-
-	// 100 m is 4096 XWA units, so the camera's offset in its grid cell is exact
-	constexpr int GRID_UNITS = 4096;
-	FogGridCBuffer cb = {};
+	if (!p.valid)
+		return false;
 	Matrix4 View, Heading;
 	GetSpeedEffectMatrices(&View, &Heading);
 	// World -> camera, inverted: the camera's axes in the world (the rotation part)
@@ -8494,38 +8483,28 @@ void PrimarySurface::RenderFogGridTest()
 	cb.proj[0] = p.projectionValue1;
 	cb.proj[1] = p.projectionDeltaX;
 	cb.proj[2] = p.projectionDeltaY;
+	cb.proj[3] = 0.0f;
 	for (int k = 0; k < 4; k++)
 	{
 		cb.viewportScale[k] = p.viewportScale[k];
 		cb.viewport[k] = p.viewport[k];
 	}
-	const PlayerCamera& cam = PlayerDataTable[*g_playerIndex].Camera;
-	const int pos[3] = { cam.PositionX, cam.PositionY, cam.PositionZ };
-	for (int i = 0; i < 3; i++)
-	{
-		int m = pos[i] % GRID_UNITS;
-		if (m < 0) m += GRID_UNITS;
-		cb.camOfs[i] = m * OPT_TO_METERS;
-	}
-	cb.gridSpacing = GRID_UNITS * OPT_TO_METERS;
 	cb.fullSize[0] = (float)resources->_backbufferWidth;
 	cb.fullSize[1] = (float)resources->_backbufferHeight;
 	cb.vrMode = g_bUseSteamVR ? 1.0f : 0.0f;
-	cb.lineWidth = 0.0015f;
-	cb.maxDist = 1000.0f;
-	resources->InitPSConstantBufferFogGrid(&cb);
+	return true;
+}
 
-	if (g_bShowPlayerPosDiag && (g_iPresentCounter % 60) == 0)
-	{
-		// Fs: the craft's forward axis in the world. It should match the direction of Obj d in [POS].
-		Vector4 Rs, Us, Fs;
-		GetCurrentHeadingMatrix(Rs, Us, Fs, false);
-		log_debug("[DBG] [PROF] [GRID] camOfs: %0.2f, %0.2f, %0.2f m, Fs: %0.3f, %0.3f, %0.3f, "
-			"cam fwd (world): %0.3f, %0.3f, %0.3f, cam up (world): %0.3f, %0.3f, %0.3f, bFullTransform: %0.0f",
-			cb.camOfs[0], cb.camOfs[1], cb.camOfs[2], Fs.x, Fs.y, Fs.z,
-			cb.viewToWorld[0][2], cb.viewToWorld[1][2], cb.viewToWorld[2][2],
-			cb.viewToWorld[0][1], cb.viewToWorld[1][1], cb.viewToWorld[2][1], p.bFullTransform);
-	}
+/*
+ * Draws a full-screen world-space pass (its constant buffer must already be bound) into the
+ * offscreen buffer, with the positions in t0, the given SRVs in t1..., and the given sampler in
+ * s0. srcBlend/destBlend apply to the colors; the alpha channel is left alone. The caller saves
+ * and restores the context.
+ */
+static void DrawWorldRayPass(DeviceResources* resources, ID3D11PixelShader* ps, D3D11_BLEND srcBlend,
+	D3D11_BLEND destBlend, ID3D11ShaderResourceView* const* extraSRVs, int numExtraSRVs, ID3D11SamplerState* sampler)
+{
+	auto& context = resources->_d3dDeviceContext;
 
 	// The positions
 	context->ResolveSubresource(resources->_depthBufAsInput, 0, resources->_depthBuf, 0, AO_DEPTH_BUFFER_FORMAT);
@@ -8550,11 +8529,10 @@ void PrimarySurface::RenderFogGridTest()
 	depthDesc.StencilEnable = FALSE;
 	resources->InitDepthStencilState(depthState, &depthDesc);
 
-	// Added to the colors; alpha is left alone
 	D3D11_BLEND_DESC blendDesc{};
 	blendDesc.RenderTarget[0].BlendEnable = TRUE;
-	blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
-	blendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+	blendDesc.RenderTarget[0].SrcBlend = srcBlend;
+	blendDesc.RenderTarget[0].DestBlend = destBlend;
 	blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
 	blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
 	blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
@@ -8572,15 +8550,113 @@ void PrimarySurface::RenderFogGridTest()
 
 	ID3D11RenderTargetView* rtvs[1] = { resources->_renderTargetView.Get() };
 	context->OMSetRenderTargets(1, rtvs, NULL);
-	ID3D11ShaderResourceView* srvs[1] = { resources->_depthBufSRV.Get() };
-	context->PSSetShaderResources(0, 1, srvs);
+	ID3D11ShaderResourceView* srvs[4] = { resources->_depthBufSRV.Get(), NULL, NULL, NULL };
+	for (int i = 0; i < numExtraSRVs && i < 3; i++)
+		srvs[1 + i] = extraSRVs[i];
+	const int numSRVs = 1 + min(numExtraSRVs, 3);
+	context->PSSetShaderResources(0, numSRVs, srvs);
+	if (sampler != nullptr)
+		context->PSSetSamplers(0, 1, &sampler);
 	if (g_bUseSteamVR)
 		context->DrawInstanced(6, 2, 0, 0);
 	else
 		context->Draw(6, 0);
-	ID3D11ShaderResourceView* nullSRVs[1] = { NULL };
-	context->PSSetShaderResources(0, 1, nullSRVs);
+	ID3D11ShaderResourceView* nullSRVs[4] = { NULL, NULL, NULL, NULL };
+	context->PSSetShaderResources(0, numSRVs, nullSRVs);
+}
 
+/*
+ * TEMPORARY (fog, step 2): a world-anchored grid (FogGridCommon.h), lines every 100 m colored
+ * by direction (X red, Y green, Z blue), added to the offscreen buffer. It checks that the
+ * camera's world position (Camera.Position*) and orientation (GetSpeedEffectMatrices()) are
+ * right in every view: the lines must stay put when the camera turns and stream past when the
+ * craft moves. Toggled with Ctrl+Alt+B (developer mode). Flat and SteamVR only.
+ */
+void PrimarySurface::RenderFogGridTest()
+{
+	auto& resources = this->_deviceResources;
+	ID3D11PixelShader* ps = g_bUseSteamVR ? resources->_fogGridPS_VR.Get() : resources->_fogGridPS.Get();
+	if (ps == nullptr || (g_bEnableVR && !g_bUseSteamVR))
+		return;
+	FogGridCBuffer cb = {};
+	if (!FillWorldRayCB(cb, resources))
+		return;
+
+	resources->BeginAnnotatedEvent(L"RenderFogGridTest");
+	SaveContext();
+
+	// 100 m is 4096 XWA units, so the camera's offset in its grid cell is exact
+	constexpr int GRID_UNITS = 4096;
+	const PlayerCamera& cam = PlayerDataTable[*g_playerIndex].Camera;
+	const int pos[3] = { cam.PositionX, cam.PositionY, cam.PositionZ };
+	for (int i = 0; i < 3; i++)
+	{
+		int m = pos[i] % GRID_UNITS;
+		if (m < 0) m += GRID_UNITS;
+		cb.camOfs[i] = m * OPT_TO_METERS;
+	}
+	cb.gridSpacing = GRID_UNITS * OPT_TO_METERS;
+	cb.lineWidth = 0.0015f;
+	cb.maxDist = 1000.0f;
+	resources->InitPSConstantBufferFogGrid(&cb);
+
+	if (g_bShowPlayerPosDiag && (g_iPresentCounter % 60) == 0)
+	{
+		// Fs: the craft's forward axis in the world. It should match the direction of Obj d in [POS].
+		Vector4 Rs, Us, Fs;
+		GetCurrentHeadingMatrix(Rs, Us, Fs, false);
+		log_debug("[DBG] [PROF] [GRID] camOfs: %0.2f, %0.2f, %0.2f m, Fs: %0.3f, %0.3f, %0.3f, "
+			"cam fwd (world): %0.3f, %0.3f, %0.3f, cam up (world): %0.3f, %0.3f, %0.3f, bFullTransform: %0.0f",
+			cb.camOfs[0], cb.camOfs[1], cb.camOfs[2], Fs.x, Fs.y, Fs.z,
+			cb.viewToWorld[0][2], cb.viewToWorld[1][2], cb.viewToWorld[2][2],
+			cb.viewToWorld[0][1], cb.viewToWorld[1][1], cb.viewToWorld[2][1], g_GIMotionCur.proj.bFullTransform);
+	}
+
+	// Added to the colors
+	DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_ONE, nullptr, 0, nullptr);
+
+	RestoreContext();
+	resources->EndAnnotatedEvent();
+}
+
+/*
+ * Volumetric clouds (CloudsCommon.h, Clouds.cpp), for the regions whose mission .ini enables
+ * them ([Clouds]). Blended over the offscreen buffer as premultiplied alpha. Flat and SteamVR.
+ */
+void PrimarySurface::RenderClouds()
+{
+	auto& resources = this->_deviceResources;
+	if (g_bEnableVR && !g_bUseSteamVR)
+		return;
+	const int region = PlayerDataTable[*g_playerIndex].currentRegion;
+	if (!UpdateClouds(region))
+		return;
+	ID3D11PixelShader* ps = g_bUseSteamVR ? resources->_cloudsPS_VR.Get() : resources->_cloudsPS.Get();
+	// t1, t2: the noise; t3 (flat mode): the reticle
+	ID3D11ShaderResourceView* srvs[3] = { nullptr, nullptr, nullptr };
+	ID3D11SamplerState* sampler = nullptr;
+	if (ps == nullptr || !GetCloudsNoise(resources->_d3dDevice, &srvs[0], &srvs[1], &sampler))
+		return;
+	CloudsCBuffer cb = {};
+	if (!FillWorldRayCB(cb, resources))
+		return;
+	const PlayerCamera& cam = PlayerDataTable[*g_playerIndex].Camera;
+	const int pos[3] = { cam.PositionX, cam.PositionY, cam.PositionZ };
+	FillCloudsCB(cb, region, pos);
+	// In flat mode without the external HUD, the lighting passes (SSAO, SSDO, deferred) blend the
+	// reticle into the scene (reticleTex, t20), so the clouds would cover it. The shader thins the
+	// clouds where the reticle is. VR and the external HUD draw the reticle after the clouds
+	// (RenderExternalHUD()).
+	const bool bReticleInScene = !g_bEnableVR && !g_bExternalHUDEnabled && g_bAOEnabled;
+	cb.reticleInScene = bReticleInScene ? 1.0f : 0.0f;
+	if (bReticleInScene)
+		srvs[2] = resources->_ReticleSRV.Get();
+
+	resources->BeginAnnotatedEvent(L"RenderClouds");
+	SaveContext();
+	resources->InitPSConstantBufferClouds(&cb);
+	// Premultiplied alpha: the clouds' light plus what they let through of the scene
+	DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, srvs, bReticleInScene ? 3 : 2, sampler);
 	RestoreContext();
 	resources->EndAnnotatedEvent();
 }
@@ -13053,6 +13129,16 @@ HRESULT PrimarySurface::Flip(
 					//DirectX::SaveWICTextureToFile(context, resources->_shadertoyAuxBuf, GUID_ContainerFormatJpeg, L"C:\\Temp\\_shadertoyAuxBuf.jpg");
 					DumpHyperspaceVertexBuffer(g_fCurInGameWidth, g_fCurInGameHeight);
 				}
+			}
+
+			// The volumetric clouds, right after the scene's lighting: they belong to the 3D scene, so
+			// everything composited after this point (the sun flare, FXAA, the brackets and their text,
+			// the reticle, the speed trails and the HUD) stays on top of them
+			if (g_bCustomFOVApplied && !*g_playerInHangar && !g_bMapMode &&
+				(g_HyperspacePhaseFSM == HS_INIT_ST || g_HyperspacePhaseFSM == HS_POST_HYPER_EXIT_ST) &&
+				g_iPresentCounter > PLAYERDATATABLE_MIN_SAFE_FRAME)
+			{
+				RenderClouds();
 			}
 
 			// Render the sun flare (if applicable)

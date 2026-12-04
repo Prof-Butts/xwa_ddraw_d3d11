@@ -149,6 +149,7 @@ public:
 	void InitPSConstantBufferGTAO(const GTAOCBuffer* psCBuffer);
 	void InitPSConstantBufferGITemporal(const GITemporalCBuffer* psCBuffer);
 	void InitPSConstantBufferFogGrid(const FogGridCBuffer* psCBuffer); // TEMPORARY (fog, step 2)
+	void InitPSConstantBufferClouds(const CloudsCBuffer* psCBuffer);
 	void InitVSConstantBuffer2D(ID3D11Buffer** buffer, const float parallax, const float aspectRatio, const float scale, const float brightness, const float use_3D);
 	void InitVSConstantBufferHyperspace(ID3D11Buffer ** buffer, const ShadertoyCBuffer * psConstants);
 	void InitVSConstantOPTMeshTransform(ID3D11Buffer ** buffer, const OPTMeshTransformCBuffer *vsConstants);
@@ -542,6 +543,8 @@ public:
 	ComPtr<ID3D11PixelShader> _giTemporalPS_VR;     // only created with feature level 11)
 	ComPtr<ID3D11PixelShader> _fogGridPS;           // TEMPORARY (fog, step 2): the test grid
 	ComPtr<ID3D11PixelShader> _fogGridPS_VR;
+	ComPtr<ID3D11PixelShader> _cloudsPS;            // Volumetric clouds (CloudsCommon.h)
+	ComPtr<ID3D11PixelShader> _cloudsPS_VR;
 	ComPtr<ID3D11PixelShader> _giDenoisePS;         // Indirect light: the denoise filter
 	ComPtr<ID3D11PixelShader> _giDenoisePS_VR;
 	ComPtr<ID3D11PixelShader> _giBlurPS;            // Indirect light: the wider filter (pbr_gi_blur_radius)
@@ -652,6 +655,7 @@ public:
 	ComPtr<ID3D11Buffer> _gtaoConstantBuffer;
 	ComPtr<ID3D11Buffer> _giTemporalConstantBuffer;
 	ComPtr<ID3D11Buffer> _fogGridConstantBuffer;   // TEMPORARY (fog, step 2)
+	ComPtr<ID3D11Buffer> _cloudsConstantBuffer;
 	ComPtr<ID3D11Buffer> _PSConstantBuffer;
 	ComPtr<ID3D11Buffer> _PSConstantBufferDC;
 	ComPtr<ID3D11Buffer> _barrelConstantBuffer;

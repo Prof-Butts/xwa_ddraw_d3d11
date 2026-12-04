@@ -531,6 +531,42 @@ typedef struct FogGridCBufferStruct {
 	// 272 bytes
 } FogGridCBuffer;
 
+// Volumetric clouds (CloudsCommon.h, Clouds.cpp). It shares register b13 with GITemporalCBuffer
+// and FogGridCBuffer: each pass binds its own buffer before drawing. The first fields are the
+// view ray's (WorldRayCommon.h), filled by FillWorldRayCB().
+typedef struct CloudsCBufferStruct {
+	float invProjEye[2][16];   // VR: inverse(projEyeMatrix[eye]) (Matrix4 layout)
+	// 128 bytes
+	float viewToWorld[3][4];   // Rows: the camera's axes (X right, Y up, Z forward) -> XWA's world axes
+	// 176 bytes
+	float proj[4];             // Flat mode: projectionValue1, projectionDeltaX, projectionDeltaY
+	float viewportScale[4];
+	float viewport[4];         // The scene's viewport: TopLeftX, TopLeftY, Width, Height (pixels)
+	// 224 bytes
+	float fullSize[2];
+	float vrMode;
+	float cloudSteps;          // The number of samples along the ray
+	// 240 bytes
+	float baseOrigin[3];       // The camera's position in the base texture's tile (0..1)
+	float baseInvTile;         // 1 / the base texture's tile size (1/m)
+	// 256 bytes
+	float detailOrigin[3];
+	float detailInvTile;
+	// 272 bytes
+	float cloudColor[3];       // Color * Brightness
+	float coverage;
+	// 288 bytes
+	float softness;
+	float detail;
+	float extinction;          // 1/m at full density
+	float range;               // m
+	// 304 bytes
+	float rangeFadeStart;      // m
+	float reticleInScene;      // Flat mode: 1 if the lighting pass blended the reticle into the scene
+	float unused[2];
+	// 320 bytes
+} CloudsCBuffer;
+
 typedef struct RTConstantsBufferStruct {
 	uint32_t bRTEnable;
 	uint32_t bRTAllowShadowMapping;

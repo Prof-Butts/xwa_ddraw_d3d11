@@ -1,0 +1,25 @@
+#pragma once
+/*
+ * Volumetric clouds: the per-mission, per-region settings ([Clouds] in the mission's .ini), the
+ * drift, and the 3D noise textures. The pass itself is PrimarySurface::RenderClouds(), and the
+ * shader is CloudsCommon.h.
+ */
+#include "common.h"
+#include "EffectsCommon.h"
+
+// Call once per frame before rendering the clouds: reloads the settings when the mission
+// changes (or after RequestCloudsReload()) and advances the drift. True if the given region
+// has clouds.
+bool UpdateClouds(int region);
+
+// Reloads the [Clouds] settings on the next UpdateClouds() (Ctrl+Alt+L in developer mode)
+void RequestCloudsReload();
+
+// Fills the clouds' own fields of the constant buffer (not the view ray's) for the given region
+// and the camera's position (XWA units, Camera.Position*)
+void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3]);
+
+// The noise textures (t1: base, t2: detail) and their sampler (trilinear, wrap), created on
+// first use. False if they couldn't be created.
+bool GetCloudsNoise(ID3D11Device* device, ID3D11ShaderResourceView** baseSRV,
+	ID3D11ShaderResourceView** detailSRV, ID3D11SamplerState** sampler);

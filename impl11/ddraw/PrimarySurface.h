@@ -161,6 +161,7 @@ public:
 
 	void RenderSpeedEffect();
 	void RenderFogGridTest(); // TEMPORARY (fog, step 2)
+	void RenderClouds();
 
 	D3DCOLOR EncodeNormal(Vector3 N);
 

@@ -800,6 +800,21 @@ LRESULT CALLBACK MyWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam
 					DisplayTimedMessage(3, 0, g_iRTDiagMode == 0 ? "RT shadow mask: normal" :
 						(g_iRTDiagMode == 1 ? "RT shadow mask: no traversal" : "RT shadow mask: heat map"));
 				return 0;
+			// TEMPORARY Ctrl+Alt+P (fog): show the player's global position on screen and in DebugView,
+			// plus the world test grid's [GRID] log while the grid is on (Ctrl+Alt+B)
+			case 'P':
+				if (!g_bEnableDeveloperMode)
+					return 0;
+				g_bShowPlayerPosDiag = !g_bShowPlayerPosDiag;
+				DisplayTimedMessage(3, 0, g_bShowPlayerPosDiag ? "Player position: on" : "Player position: off");
+				return 0;
+			// TEMPORARY Ctrl+Alt+B (fog, step 2): the world-anchored test grid
+			case 'B':
+				if (!g_bEnableDeveloperMode)
+					return 0;
+				g_bFogGridTest = !g_bFogGridTest;
+				DisplayTimedMessage(3, 0, g_bFogGridTest ? "Fog test grid: on" : "Fog test grid: off");
+				return 0;
 			// Ctrl+Alt+Y: the frame profiler's mode: off, normal, precise (reports to the debug output
 			// every 5s, see FrameProfiler.h)
 			case 'Y':

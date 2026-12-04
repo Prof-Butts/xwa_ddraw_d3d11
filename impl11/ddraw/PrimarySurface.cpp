@@ -8173,6 +8173,36 @@ inline void PrimarySurface::AddSpeedPoint(const Matrix4 &ViewMatrix, D3DTLVERTEX
 
 }
 
+/*
+ * The speed effect's matrices: Heading takes XWA's world axes to the craft's (X right, Y up,
+ * Z forward), and View takes the craft's axes to the camera's, in the cockpit, the gunner
+ * turret and the external view, flat or VR. View * Heading is the camera's orientation in the
+ * world. The fog's test grid uses them too (RenderFogGridTest()).
+ */
+static void GetSpeedEffectMatrices(Matrix4* View, Matrix4* Heading)
+{
+	Vector4 Rs, Us, Fs;
+	*Heading = GetCurrentHeadingMatrix(Rs, Us, Fs, false);
+	if (g_bEnableVR) {
+		// Apply the headtracking transform to the ViewMatrix
+		Matrix4 ViewMatrix = g_VSMatrixCB.fullViewMat;
+		ViewMatrix.invert();
+		if (PlayerDataTable[*g_playerIndex].gunnerTurretActive) {
+			Matrix4 GunnerMatrix;
+			Matrix4 S = Matrix4().scale(1, 1, -1);
+			GetGunnerTurretViewMatrixSpeedEffect(&GunnerMatrix);
+			ViewMatrix = S * ViewMatrix * S * GunnerMatrix;
+		}
+		else {
+			Matrix4 S = Matrix4().scale(-1, -1, 1);
+			ViewMatrix = S * ViewMatrix * S;
+		}
+		*View = ViewMatrix;
+	}
+	else
+		GetCockpitViewMatrixSpeedEffect(View, false);
+}
+
 void PrimarySurface::RenderSpeedEffect()
 {
 	this->_deviceResources->BeginAnnotatedEvent(L"RenderSpeedEffect");
@@ -8200,25 +8230,8 @@ void PrimarySurface::RenderSpeedEffect()
 		PlayerDataTable[*g_playerIndex].viewMode2);
 	*/
 
-	Vector4 Rs, Us, Fs;
-	Matrix4 ViewMatrix, HeadingMatrix = GetCurrentHeadingMatrix(Rs, Us, Fs, false);
-	if (g_bEnableVR) {
-		// Apply the headtracking transform to the ViewMatrix
-		ViewMatrix = g_VSMatrixCB.fullViewMat;
-		ViewMatrix.invert();
-		if (PlayerDataTable[*g_playerIndex].gunnerTurretActive) {
-			Matrix4 GunnerMatrix;
-			Matrix4 S = Matrix4().scale(1, 1, -1);
-			GetGunnerTurretViewMatrixSpeedEffect(&GunnerMatrix);
-			ViewMatrix = S * ViewMatrix * S * GunnerMatrix;
-		}
-		else {
-			Matrix4 S = Matrix4().scale(-1, -1, 1);
-			ViewMatrix = S * ViewMatrix * S;
-		}
-	}
-	else
-		GetCockpitViewMatrixSpeedEffect(&ViewMatrix, false);
+	Matrix4 ViewMatrix, HeadingMatrix;
+	GetSpeedEffectMatrices(&ViewMatrix, &HeadingMatrix);
 
 	GetScreenLimitsInUVCoords(&x0, &y0, &x1, &y1);
 	g_ShadertoyBuffer.x0 = x0;
@@ -8433,6 +8446,143 @@ void PrimarySurface::RenderSpeedEffect()
 	RestoreContext();
 
 	this->_deviceResources->EndAnnotatedEvent();
+}
+
+/*
+ * TEMPORARY (fog, step 2): a world-anchored grid (FogGridCommon.h), lines every 100 m colored
+ * by direction (X red, Y green, Z blue), added to the offscreen buffer. It checks that the
+ * camera's world position (Camera.Position*) and orientation (GetSpeedEffectMatrices()) are
+ * right in every view: the lines must stay put when the camera turns and stream past when the
+ * craft moves. Toggled with Ctrl+Alt+B (developer mode). Flat and SteamVR only.
+ */
+void PrimarySurface::RenderFogGridTest()
+{
+	auto& resources = this->_deviceResources;
+	auto& context = resources->_d3dDeviceContext;
+	// The scene's projection, captured with the first 3D draw of the frame (GIMotion.h)
+	const GIProjection& p = g_GIMotionCur.proj;
+	ID3D11PixelShader* ps = g_bUseSteamVR ? resources->_fogGridPS_VR.Get() : resources->_fogGridPS.Get();
+	if (!p.valid || ps == nullptr || (g_bEnableVR && !g_bUseSteamVR))
+		return;
+
+	resources->BeginAnnotatedEvent(L"RenderFogGridTest");
+	SaveContext();
+
+	// 100 m is 4096 XWA units, so the camera's offset in its grid cell is exact
+	constexpr int GRID_UNITS = 4096;
+	FogGridCBuffer cb = {};
+	Matrix4 View, Heading;
+	GetSpeedEffectMatrices(&View, &Heading);
+	// World -> camera, inverted: the camera's axes in the world (the rotation part)
+	Matrix4 W = View * Heading;
+	W.invert();
+	const float* w = W.get();
+	for (int r = 0; r < 3; r++)
+	{
+		// Matrix4 is column-major: element (r, c) is w[c * 4 + r]
+		cb.viewToWorld[r][0] = w[0 * 4 + r];
+		cb.viewToWorld[r][1] = w[1 * 4 + r];
+		cb.viewToWorld[r][2] = w[2 * 4 + r];
+		cb.viewToWorld[r][3] = 0.0f;
+	}
+	for (int eye = 0; eye < 2; eye++)
+	{
+		Matrix4 inv = p.projEye[eye];
+		inv.invert();
+		memcpy(cb.invProjEye[eye], inv.get(), 16 * sizeof(float));
+	}
+	cb.proj[0] = p.projectionValue1;
+	cb.proj[1] = p.projectionDeltaX;
+	cb.proj[2] = p.projectionDeltaY;
+	for (int k = 0; k < 4; k++)
+	{
+		cb.viewportScale[k] = p.viewportScale[k];
+		cb.viewport[k] = p.viewport[k];
+	}
+	const PlayerCamera& cam = PlayerDataTable[*g_playerIndex].Camera;
+	const int pos[3] = { cam.PositionX, cam.PositionY, cam.PositionZ };
+	for (int i = 0; i < 3; i++)
+	{
+		int m = pos[i] % GRID_UNITS;
+		if (m < 0) m += GRID_UNITS;
+		cb.camOfs[i] = m * OPT_TO_METERS;
+	}
+	cb.gridSpacing = GRID_UNITS * OPT_TO_METERS;
+	cb.fullSize[0] = (float)resources->_backbufferWidth;
+	cb.fullSize[1] = (float)resources->_backbufferHeight;
+	cb.vrMode = g_bUseSteamVR ? 1.0f : 0.0f;
+	cb.lineWidth = 0.0015f;
+	cb.maxDist = 1000.0f;
+	resources->InitPSConstantBufferFogGrid(&cb);
+
+	if (g_bShowPlayerPosDiag && (g_iPresentCounter % 60) == 0)
+	{
+		// Fs: the craft's forward axis in the world. It should match the direction of Obj d in [POS].
+		Vector4 Rs, Us, Fs;
+		GetCurrentHeadingMatrix(Rs, Us, Fs, false);
+		log_debug("[DBG] [PROF] [GRID] camOfs: %0.2f, %0.2f, %0.2f m, Fs: %0.3f, %0.3f, %0.3f, "
+			"cam fwd (world): %0.3f, %0.3f, %0.3f, cam up (world): %0.3f, %0.3f, %0.3f, bFullTransform: %0.0f",
+			cb.camOfs[0], cb.camOfs[1], cb.camOfs[2], Fs.x, Fs.y, Fs.z,
+			cb.viewToWorld[0][2], cb.viewToWorld[1][2], cb.viewToWorld[2][2],
+			cb.viewToWorld[0][1], cb.viewToWorld[1][1], cb.viewToWorld[2][1], p.bFullTransform);
+	}
+
+	// The positions
+	context->ResolveSubresource(resources->_depthBufAsInput, 0, resources->_depthBuf, 0, AO_DEPTH_BUFFER_FORMAT);
+	if (g_bUseSteamVR)
+		context->ResolveSubresource(resources->_depthBufAsInput, D3D11CalcSubresource(0, 1, 1),
+			resources->_depthBuf, D3D11CalcSubresource(0, 1, 1), AO_DEPTH_BUFFER_FORMAT);
+
+	UINT stride = sizeof(MainVertex), offset = 0;
+	resources->InitVertexBuffer(resources->_postProcessVertBuffer.GetAddressOf(), &stride, &offset);
+	resources->InitTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	resources->InitInputLayout(resources->_mainInputLayout);
+	resources->InitVSConstantBuffer2D(resources->_mainShadersConstantBuffer.GetAddressOf(),
+		0.0f, 1.0f, 1.0f, 1.0f, 0.0f); // Do not use 3D projection matrices
+	resources->InitVertexShader(g_bUseSteamVR ? resources->_mainVertexShaderVR : resources->_mainVertexShader);
+	resources->InitPixelShader(ps);
+
+	D3D11_DEPTH_STENCIL_DESC depthDesc{};
+	ComPtr<ID3D11DepthStencilState> depthState;
+	depthDesc.DepthEnable = FALSE;
+	depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+	depthDesc.DepthFunc = D3D11_COMPARISON_ALWAYS;
+	depthDesc.StencilEnable = FALSE;
+	resources->InitDepthStencilState(depthState, &depthDesc);
+
+	// Added to the colors; alpha is left alone
+	D3D11_BLEND_DESC blendDesc{};
+	blendDesc.RenderTarget[0].BlendEnable = TRUE;
+	blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+	blendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+	blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+	blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+	blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+	blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+	blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED |
+		D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+	resources->InitBlendState(nullptr, &blendDesc);
+
+	D3D11_VIEWPORT viewport{};
+	viewport.Width = (float)resources->_backbufferWidth;
+	viewport.Height = (float)resources->_backbufferHeight;
+	viewport.MinDepth = D3D11_MIN_DEPTH;
+	viewport.MaxDepth = D3D11_MAX_DEPTH;
+	resources->InitViewport(&viewport);
+
+	ID3D11RenderTargetView* rtvs[1] = { resources->_renderTargetView.Get() };
+	context->OMSetRenderTargets(1, rtvs, NULL);
+	ID3D11ShaderResourceView* srvs[1] = { resources->_depthBufSRV.Get() };
+	context->PSSetShaderResources(0, 1, srvs);
+	if (g_bUseSteamVR)
+		context->DrawInstanced(6, 2, 0, 0);
+	else
+		context->Draw(6, 0);
+	ID3D11ShaderResourceView* nullSRVs[1] = { NULL };
+	context->PSSetShaderResources(0, 1, nullSRVs);
+
+	RestoreContext();
+	resources->EndAnnotatedEvent();
 }
 
 inline D3DCOLOR PrimarySurface::EncodeNormal(Vector3 N)
@@ -11880,6 +12030,47 @@ void DetectMissionRestart()
 	}
 }
 
+/*
+ * TEMPORARY (fog, step 1): shows the candidates for the player's global position so we
+ * can tell which one moves with the ship. Toggled with Ctrl+Alt+P (developer mode only).
+ * Raw values are XWA units (40.96 units = 1 m); "d" is the change since the last frame.
+ */
+static void DisplayPlayerPosDiag()
+{
+	if (!g_bShowPlayerPosDiag) return;
+	if (g_playerIndex == nullptr || g_playerInHangar == nullptr) return;
+
+	PlayerDataEntry *player = &(PlayerDataTable[*g_playerIndex]);
+	ObjectEntry *object = nullptr;
+	MobileObjectEntry *mobileObject = nullptr;
+	GetPlayerCraftInstanceSafe(&object, &mobileObject);
+	if (object == nullptr) return;
+
+	static int prevX = 0, prevY = 0, prevZ = 0;
+	const int dx = object->x - prevX, dy = object->y - prevY, dz = object->z - prevZ;
+	prevX = object->x; prevY = object->y; prevZ = object->z;
+	const int speed = (mobileObject != nullptr) ? mobileObject->currentSpeed : -1;
+
+	log_debug_vr("Region: %d, hangar: %d, speed: %d, objIdx: %d",
+		(int)player->currentRegion, (int)*g_playerInHangar, speed, player->objectIndex);
+	log_debug_vr("Obj: %d, %d, %d  (km: %0.3f, %0.3f, %0.3f)",
+		object->x, object->y, object->z,
+		object->x * OPT_TO_METERS * 0.001f, object->y * OPT_TO_METERS * 0.001f, object->z * OPT_TO_METERS * 0.001f);
+	log_debug_vr("Obj d: %d, %d, %d", dx, dy, dz);
+	log_debug_vr("Cam: %d, %d, %d", player->Camera.PositionX, player->Camera.PositionY, player->Camera.PositionZ);
+	log_debug_vr("pos: %d, %d, %d", player->posX, player->posY, player->posZ);
+
+	if ((g_iPresentCounter % 60) == 0)
+	{
+		log_debug("[DBG] [PROF] [POS] region: %d, hangar: %d, speed: %d, obj: %d, %d, %d, d: %d, %d, %d, "
+			"cam: %d, %d, %d, pos: %d, %d, %d",
+			(int)player->currentRegion, (int)*g_playerInHangar, speed,
+			object->x, object->y, object->z, dx, dy, dz,
+			player->Camera.PositionX, player->Camera.PositionY, player->Camera.PositionZ,
+			player->posX, player->posY, player->posZ);
+	}
+}
+
 HRESULT PrimarySurface::Flip(
 	LPDIRECTDRAWSURFACE lpDDSurfaceTargetOverride,
 	DWORD dwFlags
@@ -12554,6 +12745,7 @@ HRESULT PrimarySurface::Flip(
 						g_EnhancedHUDData.dist, g_EnhancedHUDData.sCargo.c_str(),
 						g_EnhancedHUDData.sSubCmp.c_str());*/
 				}
+				DisplayPlayerPosDiag();
 				this->RenderText();
 			}
 
@@ -13061,7 +13253,7 @@ HRESULT PrimarySurface::Flip(
 			}
 
 			// Apply the speed shader
-			// Adding g_bCustomFOVApplied to condition below prevents this effect from getting rendered 
+			// Adding g_bCustomFOVApplied to condition below prevents this effect from getting rendered
 			// on the first frame (sometimes it can happen and it's quite visible/ugly)
 			if (g_bCustomFOVApplied && g_bEnableSpeedShader && !*g_playerInHangar && !g_bMapMode &&
 				// In external view, only when the camera is on the player's craft. Camera.CraftIndex is an
@@ -13101,6 +13293,14 @@ HRESULT PrimarySurface::Flip(
 						resources->_offscreenBufferAsInput, D3D11CalcSubresource(0, 1, 1),
 						resources->_offscreenBuffer, D3D11CalcSubresource(0, 1, 1), BACKBUFFER_FORMAT);*/
 				RenderSpeedEffect();
+			}
+
+			// TEMPORARY (fog, step 2): the world-anchored test grid (Ctrl+Alt+B)
+			if (g_bFogGridTest && g_bCustomFOVApplied && !*g_playerInHangar && !g_bMapMode &&
+				(g_HyperspacePhaseFSM == HS_INIT_ST || g_HyperspacePhaseFSM == HS_POST_HYPER_EXIT_ST) &&
+				FlyByCameraTime == 0)
+			{
+				RenderFogGridTest();
 			}
 
 			// Render the additional geometry

@@ -160,6 +160,7 @@ public:
 	void TagAndFadeXWALights();
 
 	void RenderSpeedEffect();
+	void RenderFogGridTest(); // TEMPORARY (fog, step 2)
 
 	D3DCOLOR EncodeNormal(Vector3 N);
 

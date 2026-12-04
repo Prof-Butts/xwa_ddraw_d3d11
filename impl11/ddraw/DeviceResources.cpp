@@ -115,6 +115,8 @@
 #include "../Debug/GTAOGIVR.h"
 #include "../Debug/GITemporal.h"
 #include "../Debug/GITemporalVR.h"
+#include "../Debug/FogGrid.h"
+#include "../Debug/FogGridVR.h"
 #include "../Debug/GTAOBitmask.h"
 #include "../Debug/GTAOBitmaskVR.h"
 #include "../Debug/GIDenoise.h"
@@ -229,6 +231,8 @@
 #include "../Release/GTAOGIVR.h"
 #include "../Release/GITemporal.h"
 #include "../Release/GITemporalVR.h"
+#include "../Release/FogGrid.h"
+#include "../Release/FogGridVR.h"
 #include "../Release/GTAOBitmask.h"
 #include "../Release/GTAOBitmaskVR.h"
 #include "../Release/GIDenoise.h"
@@ -4715,6 +4719,12 @@ HRESULT DeviceResources::LoadMainResources()
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_StarDebug, sizeof(g_StarDebug), nullptr, &_starDebugPS)))
 		return hr;
 
+	// TEMPORARY (fog, step 2): the world-anchored test grid
+	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_FogGrid, sizeof(g_FogGrid), nullptr, &_fogGridPS)))
+		return hr;
+	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_FogGridVR, sizeof(g_FogGridVR), nullptr, &_fogGridPS_VR)))
+		return hr;
+
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))
 		return hr;
 
@@ -5260,6 +5270,12 @@ HRESULT DeviceResources::LoadResources()
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_StarDebug, sizeof(g_StarDebug), nullptr, &_starDebugPS)))
 		return hr;
 
+	// TEMPORARY (fog, step 2): the world-anchored test grid
+	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_FogGrid, sizeof(g_FogGrid), nullptr, &_fogGridPS)))
+		return hr;
+	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_FogGridVR, sizeof(g_FogGridVR), nullptr, &_fogGridPS_VR)))
+		return hr;
+
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))
 		return hr;
 
@@ -5592,6 +5608,12 @@ HRESULT DeviceResources::LoadResources()
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_giTemporalConstantBuffer)))
 		return hr;
 
+	// TEMPORARY (fog, step 2): the world-anchored test grid
+	constantBufferDesc.ByteWidth = 272;
+	static_assert(sizeof(FogGridCBuffer) == 272, "sizeof(FogGridCBuffer) must be 272");
+	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_fogGridConstantBuffer)))
+		return hr;
+
 	// Create the constant buffer for the main pixel shader
 	constantBufferDesc.ByteWidth = 32;
 	static_assert(sizeof(MainShadersCBuffer) == 32, "sizeof(MainShadersCBStruct) must be 32");
@@ -5885,6 +5907,14 @@ void DeviceResources::InitPSConstantBufferGITemporal(const GITemporalCBuffer* ps
 {
 	this->_d3dDeviceContext->UpdateSubresource(this->_giTemporalConstantBuffer.Get(), 0, nullptr, psCBuffer, 0, 0);
 	this->_d3dDeviceContext->PSSetConstantBuffers(13, 1, this->_giTemporalConstantBuffer.GetAddressOf());
+}
+
+// TEMPORARY (fog, step 2): shares b13 with InitPSConstantBufferGITemporal(), which binds its own
+// buffer every time it's used
+void DeviceResources::InitPSConstantBufferFogGrid(const FogGridCBuffer* psCBuffer)
+{
+	this->_d3dDeviceContext->UpdateSubresource(this->_fogGridConstantBuffer.Get(), 0, nullptr, psCBuffer, 0, 0);
+	this->_d3dDeviceContext->PSSetConstantBuffers(13, 1, this->_fogGridConstantBuffer.GetAddressOf());
 }
 
 void DeviceResources::InitVSConstantBuffer2D(ID3D11Buffer** buffer, const float parallax,

@@ -508,6 +508,29 @@ typedef struct GITemporalCBufferStruct {
 	// 512 bytes
 } GITemporalCBuffer;
 
+// TEMPORARY (fog, step 2): the world-anchored test grid (FogGridCommon.h). It shares register
+// b13 with GITemporalCBuffer: each pass binds its own buffer before drawing.
+typedef struct FogGridCBufferStruct {
+	float invProjEye[2][16];   // VR: inverse(projEyeMatrix[eye]) (Matrix4 layout)
+	// 128 bytes
+	float viewToWorld[3][4];   // Rows: the camera's axes (X right, Y up, Z forward) -> XWA's world axes
+	// 176 bytes
+	float proj[4];             // Flat mode: projectionValue1, projectionDeltaX, projectionDeltaY
+	float viewportScale[4];
+	float viewport[4];         // The scene's viewport: TopLeftX, TopLeftY, Width, Height (pixels)
+	// 224 bytes
+	float camOfs[3];           // The camera's world position modulo gridSpacing (m)
+	float gridSpacing;
+	// 240 bytes
+	float fullSize[2];
+	float vrMode;
+	float lineWidth;           // radians
+	// 256 bytes
+	float maxDist;
+	float unused[3];
+	// 272 bytes
+} FogGridCBuffer;
+
 typedef struct RTConstantsBufferStruct {
 	uint32_t bRTEnable;
 	uint32_t bRTAllowShadowMapping;

@@ -7,10 +7,11 @@
  *
  *   [Clouds]
  *   Region1Enabled    = 1
- *   Region1Color      = 0.9, 0.85, 1.0  ; The cloud's color (also a single value: gray)
- *   Region1Ambient    = 0.2             ; The fill light, so the shadowed side isn't black
- *   Region1SunStrength = 1.0            ; How strongly XWA's lights (the ones that light the ships) light the clouds
+ *   Region1Color      = 0.9, 0.85, 1.0  ; The cloud's own color, like a hull's paint (also a single value: gray)
+ *   Region1LightStrength = 1.0          ; Multiplies XWA's lights, which light the clouds as they light the ships
+ *   Region1AmbientStrength = 1.0        ; Multiplies the scene's ambient light (pbr_ambient * pbr_ambient_color)
  *   Region1ForwardScattering = 0.6      ; 0..1: how bright the clouds get when looking toward the sun
+ *   Region1DynamicLightStrength = 1.0   ; How strongly lasers, explosions and light-emitting materials light the clouds (0: off)
  *   Region1Size       = 400             ; m: the size of the cloud shapes
  *   Region1Opacity    = 0.6             ; 0..1: how much light 100 m of full-density cloud blocks
  *   Region1Coverage   = 0.35            ; 0..1: the fraction of space that is cloud
@@ -37,9 +38,10 @@ namespace
 	{
 		bool  enabled = false;
 		float color[3] = { 1.0f, 1.0f, 1.0f };
-		float ambient = 0.2f;
-		float sunStrength = 1.0f;
+		float lightStrength = 1.0f;
+		float ambientStrength = 1.0f;
 		float forwardScattering = 0.6f;
+		float dynamicLightStrength = 1.0f;
 		float size = 400.0f;
 		float opacity = 0.6f;
 		float coverage = 0.35f;
@@ -100,9 +102,10 @@ namespace
 		s = def;
 		s.enabled    = GetFloat(lines, region, "Enabled", def.enabled ? 1.0f : 0.0f) != 0.0f;
 		GetVec3(lines, region, "Color", s.color);
-		s.ambient    = max(0.0f, GetFloat(lines, region, "Ambient", def.ambient));
-		s.sunStrength = max(0.0f, GetFloat(lines, region, "SunStrength", def.sunStrength));
+		s.lightStrength = max(0.0f, GetFloat(lines, region, "LightStrength", def.lightStrength));
+		s.ambientStrength = max(0.0f, GetFloat(lines, region, "AmbientStrength", def.ambientStrength));
 		s.forwardScattering = min(max(GetFloat(lines, region, "ForwardScattering", def.forwardScattering), 0.0f), 1.0f);
+		s.dynamicLightStrength = max(0.0f, GetFloat(lines, region, "DynamicLightStrength", def.dynamicLightStrength));
 		s.size       = max(1.0f, GetFloat(lines, region, "Size", def.size));
 		s.opacity    = min(max(GetFloat(lines, region, "Opacity", def.opacity), 0.0f), 0.9999f);
 		s.coverage   = min(max(GetFloat(lines, region, "Coverage", def.coverage), 0.0f), 1.0f);
@@ -306,7 +309,8 @@ bool UpdateClouds(int region)
 	return true;
 }
 
-void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const CloudLight* lights, int numLights)
+void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const CloudLight* lights, int numLights,
+	const float sceneAmbient[3])
 {
 	const CloudRegionSettings& s = s_regions[region];
 	const double baseTile = (double)BASE_CELLS * s.size;
@@ -320,7 +324,7 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 		cb.baseOrigin[i] = (float)(ob - floor(ob));
 		cb.detailOrigin[i] = (float)(od - floor(od));
 		cb.cloudColor[i] = s.color[i];
-		cb.ambientLight[i] = s.ambient;
+		cb.ambientLight[i] = sceneAmbient[i] * s.ambientStrength;
 	}
 	cb.baseInvTile = (float)(1.0 / baseTile);
 	cb.detailInvTile = (float)(1.0 / detailTile);
@@ -333,18 +337,20 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 	cb.range = s.range;
 	cb.rangeFadeStart = 0.75f * s.range;
 
-	// The lights. The shadow samples reach about two cloud shapes toward the brightest one.
-	cb.lightSteps = s.lightSteps;
+	// The lights. The shadow samples reach about two cloud shapes toward the first light, and
+	// only if it casts shadows (a sun): the backdrops' lights don't cast shadows on the ships either.
+	const int n = min(max(numLights, 0), 4);
+	cb.lightSteps = (n > 0 && lights[0].shadowCaster) ? s.lightSteps : 0.0f;
 	cb.lightDist = 2.0f * s.size;
 	cb.phaseG = 0.85f * s.forwardScattering;
-	const int n = min(max(numLights, 0), 4);
+	cb.dynamicLightStrength = s.dynamicLightStrength;
 	cb.numLights = (float)n;
 	for (int i = 0; i < n; i++)
 	{
 		for (int k = 0; k < 3; k++)
 		{
 			cb.lightDir[i][k] = lights[i].dir[k];
-			cb.lightColor[i][k] = lights[i].color[k] * s.sunStrength;
+			cb.lightColor[i][k] = lights[i].color[k] * s.lightStrength;
 		}
 		cb.lightDir[i][3] = cb.lightColor[i][3] = 0.0f;
 	}

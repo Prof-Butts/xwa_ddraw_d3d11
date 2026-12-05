@@ -8650,9 +8650,12 @@ void PrimarySurface::RenderClouds()
 	const PlayerCamera& cam = PlayerDataTable[*g_playerIndex].Camera;
 	const int pos[3] = { cam.PositionX, cam.PositionY, cam.PositionZ };
 
-	// XWA's global lights, as the ships are lit: the direction from the game (world axes) and
-	// the shading system's final color (SetLights(), which moves them one slot down when the
-	// headlights take slot 0). The brightest first: only that one shadows the clouds.
+	// XWA's global lights, exactly as they light the ships: the direction from the game (world
+	// axes), the shading system's final color (SetLights(), which moves them one slot down when
+	// the headlights take slot 0), and the lighting pass's rule (PBRAddV2Common.h): the lights
+	// that cast shadows (black level <= 0.95, the suns) at full strength, the others (backdrops:
+	// planets, nebulae...) at 25%. The shadow casters first, then the brightest: only the first
+	// one shadows the clouds, and only if it's a shadow caster.
 	CloudLight lights[MAX_XWA_LIGHTS];
 	int numLights = 0;
 	const int shift = g_bEnableHeadLights ? 1 : 0;
@@ -8665,13 +8668,24 @@ void PrimarySurface::RenderClouds()
 		if (len < 1e-4f || col.x + col.y + col.z <= 0.0f)
 			continue;
 		CloudLight& cl = lights[numLights++];
+		cl.shadowCaster = g_ShadowMapVSCBuffer.sm_black_levels[i] <= 0.95f;
+		const float modulation = cl.shadowCaster ? 1.0f : 0.25f;
 		cl.dir[0] = L.x / len; cl.dir[1] = L.y / len; cl.dir[2] = L.z / len;
-		cl.color[0] = col.x; cl.color[1] = col.y; cl.color[2] = col.z;
+		cl.color[0] = modulation * col.x; cl.color[1] = modulation * col.y; cl.color[2] = modulation * col.z;
 	}
 	std::sort(lights, lights + numLights, [](const CloudLight& a, const CloudLight& b) {
+		if (a.shadowCaster != b.shadowCaster)
+			return a.shadowCaster;
 		return a.color[0] + a.color[1] + a.color[2] > b.color[0] + b.color[1] + b.color[2];
 	});
-	FillCloudsCB(cb, region, pos, lights, min(numLights, 4));
+	// The scene's ambient light, as the ships get it (pbr_ambient * pbr_ambient_color, or the
+	// active shading mode's own settings)
+	const float sceneAmbient[3] = {
+		g_ShadingSys_PSBuffer.ambient * g_ShadingSys_PSBuffer.ambient_tint[0],
+		g_ShadingSys_PSBuffer.ambient * g_ShadingSys_PSBuffer.ambient_tint[1],
+		g_ShadingSys_PSBuffer.ambient * g_ShadingSys_PSBuffer.ambient_tint[2],
+	};
+	FillCloudsCB(cb, region, pos, lights, min(numLights, 4), sceneAmbient);
 	// The new PBR shading leaves the scene exposed, tonemapped and in sRGB, so the clouds' light
 	// gets the same treatment. The other modes don't tonemap: the clouds' colors are used as they are.
 	cb.tonemap = IsPBRShadingV2Active() ? 1.0f : 0.0f;
@@ -8685,10 +8699,28 @@ void PrimarySurface::RenderClouds()
 		for (int c = 0; c < 3; c++)
 			v[c] = cb.viewToWorld[0][c] * lights[0].dir[0] + cb.viewToWorld[1][c] * lights[0].dir[1] +
 				cb.viewToWorld[2][c] * lights[0].dir[2];
-		log_debug("[DBG] [PROF] [CLOUDS] %d lights; brightest: world %0.3f, %0.3f, %0.3f, camera %0.3f, %0.3f, %0.3f, "
-			"color %0.2f, %0.2f, %0.2f",
+		log_debug("[DBG] [PROF] [CLOUDS] %d lights; first: world %0.3f, %0.3f, %0.3f, camera %0.3f, %0.3f, %0.3f, "
+			"color %0.2f, %0.2f, %0.2f, shadow caster: %d; ambient %0.3f, %0.3f, %0.3f",
 			numLights, lights[0].dir[0], lights[0].dir[1], lights[0].dir[2], v[0], v[1], v[2],
-			lights[0].color[0], lights[0].color[1], lights[0].color[2]);
+			lights[0].color[0], lights[0].color[1], lights[0].color[2], (int)lights[0].shadowCaster,
+			sceneAmbient[0], sceneAmbient[1], sceneAmbient[2]);
+		// The dynamic lights the clouds get (the lighting pass's list, after its range culling and
+		// merging): how many are cones (engine lights with light_angle), and the nearest cone
+		int cones = 0, nearest = -1;
+		const int n = (int)g_ShadingSys_PSBuffer.num_lasers;
+		for (int i = 0; i < n; i++)
+			if (g_ShadingSys_PSBuffer.LightPointDirection[i].w != 0.0f)
+			{
+				cones++;
+				if (nearest < 0 || -g_ShadingSys_PSBuffer.LightPoint[i].z < -g_ShadingSys_PSBuffer.LightPoint[nearest].z)
+					nearest = i;
+			}
+		log_debug("[DBG] [PROF] [CLOUDS] dynamic lights: %d (in g_LaserList: %d), cones: %d; nearest cone: depth %0.0f m, "
+			"falloff %0.0f, range %0.0f m",
+			n, g_LaserList._size, cones,
+			nearest >= 0 ? -g_ShadingSys_PSBuffer.LightPoint[nearest].z : 0.0f,
+			nearest >= 0 ? g_ShadingSys_PSBuffer.LightPoint[nearest].w : 0.0f,
+			nearest >= 0 ? sqrtf(g_ShadingSys_PSBuffer.LightPointColor[nearest].w) : 0.0f);
 	}
 
 	// In flat mode without the external HUD, the lighting passes (SSAO, SSDO, deferred) blend the
@@ -8703,6 +8735,9 @@ void PrimarySurface::RenderClouds()
 	resources->BeginAnnotatedEvent(L"RenderClouds");
 	SaveContext();
 	resources->InitPSConstantBufferClouds(&cb);
+	// b4: the shading system's lights. The clouds read the lasers', explosions' and light
+	// emitters' lights from it (LightPoint*, num_lasers), as the lighting pass does.
+	resources->InitPSConstantShadingSystem(resources->_shadingSysBuffer.GetAddressOf(), &g_ShadingSys_PSBuffer);
 	// Premultiplied alpha: the clouds' light plus what they let through of the scene
 	DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, srvs, bReticleInScene ? 3 : 2, sampler);
 	RestoreContext();

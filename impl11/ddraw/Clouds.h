@@ -16,9 +16,11 @@ bool UpdateClouds(int region);
 void RequestCloudsReload();
 
 // Fills the clouds' own fields of the constant buffer (not the view ray's) for the given region,
-// the camera's position (XWA units, Camera.Position*) and the lights (up to 4, the brightest
-// first: only that one casts the clouds' shadows)
-void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const CloudLight* lights, int numLights);
+// the camera's position (XWA units, Camera.Position*), XWA's lights as they light the ships (up
+// to 4, the shadow casters first: only the first one shadows the clouds, if it casts shadows)
+// and the scene's ambient light
+void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const CloudLight* lights, int numLights,
+	const float sceneAmbient[3]);
 
 // The noise textures (t1: base, t2: detail) and their sampler (trilinear, wrap), created on
 // first use. False if they couldn't be created.

@@ -572,7 +572,7 @@ typedef struct CloudsCBufferStruct {
 	float numLights;           // The lights below, the brightest first
 	float tonemap;             // 1: the scene is already tonemapped (the new PBR shading)
 	float exposure;            // Its exposure (exposure_mult)
-	float unused;
+	float dynamicLightStrength; // Scales the lasers', explosions' and light emitters' light (0: off)
 	// 352 bytes
 	float lightDir[4][4];      // xyz: toward the light, in XWA's world axes
 	float lightColor[4][4];    // rgb: the light's color * SunStrength
@@ -582,8 +582,9 @@ typedef struct CloudsCBufferStruct {
 // A light for the clouds: XWA's global lights, as the ships are lit (Clouds.cpp)
 struct CloudLight
 {
-	float dir[3];   // Toward the light, in XWA's world axes (normalized)
-	float color[3]; // The shading system's color for it (g_ShadingSys_PSBuffer.LightColor)
+	float dir[3];      // Toward the light, in XWA's world axes (normalized)
+	float color[3];    // As it lights the ships: g_ShadingSys_PSBuffer.LightColor, 25% for the non-shadow casters
+	bool shadowCaster; // Black level <= 0.95: the sun(s). The others are backdrops (planets, nebulae...).
 };
 
 typedef struct RTConstantsBufferStruct {

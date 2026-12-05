@@ -76,7 +76,7 @@ cbuffer ConstantBuffer : register(b13)
 	float  numLights;      // The lights in lightDir/lightColor (the brightest first)
 	float  tonemap;        // 1: the scene is already tonemapped (the new PBR shading): do the same here
 	float  exposure;       // Its exposure (exposure_mult)
-	float  cloudsUnused;
+	float  dynamicLightStrength; // Scales the lasers', explosions' and light emitters' light (0: off)
 	// 352 bytes
 	float4 lightDir[4];    // xyz: toward the light, in XWA's world axes
 	float4 lightColor[4];  // rgb: the light's color * SunStrength
@@ -84,9 +84,19 @@ cbuffer ConstantBuffer : register(b13)
 };
 
 #include "WorldRayCommon.h"
-#include "PBRShadingV2.h" // SRGBToLinear(), LinearToSRGB(), ACESFitted()
+#include "PBRShadingV2.h"   // SRGBToLinear(), LinearToSRGB(), ACESFitted()
+#include "shading_system.h" // b4: the lasers', explosions' and light emitters' lights (LightPoint*, num_lasers)
 
 #define CLOUDS_MAX_LIGHT_STEPS 8
+
+// The lasers' light fades with their distance to the camera, as in ComputeDynamicLights()
+// (PBRAddV2Common.h): quickly for the cockpit flash, slowly for distant lasers
+#ifndef L_FADEOUT_A_0
+#define L_FADEOUT_A_0 30.0
+#define L_FADEOUT_A_1 50.0
+#define L_FADEOUT_B_0 50.0
+#define L_FADEOUT_B_1 1000.0
+#endif
 
 struct PixelShaderInput
 {
@@ -181,6 +191,54 @@ float3 InScattered(float3 ofs, float3 d)
 	return light;
 }
 
+// The light of the lasers, explosions and light-emitting materials (g_LaserList in ddraw) at a
+// sample, per unit of cloud color, without shadows. The same attenuation, range and cone as
+// ComputeDynamicLights() (PBRAddV2Common.h), in its coordinates: metric camera space with Z
+// negated. The phase function takes the place of the surfaces' N.L. posNeg: the sample,
+// dirNeg: the view ray, both in those coordinates.
+float3 DynamicLights(float3 posNeg, float3 dirNeg)
+{
+	float3 sum = 0.0;
+	[loop]
+	for (uint i = 0; i < num_lasers; i++)
+	{
+		float3 L = LightPoint[i].xyz - posNeg;
+		const float rangeSqr = LightPointColor[i].w; // 0: no limit
+		const float distSqr = dot(L, L);
+		[branch]
+		if (rangeSqr > 0.0 && distSqr >= rangeSqr)
+			continue;
+		L *= rsqrt(max(distSqr, 1e-6));
+		// Within a meter of the light, its light stops growing: a sample can land right on it
+		const float d2 = max(distSqr, 1.0);
+		const float Z = -LightPoint[i].z; // The light's depth
+		const float falloff = LightPoint[i].w;
+		float attenuation;
+		if (falloff == 0.0)
+		{
+			// Lasers
+			const float depthAttenuation = max(0.15 * smoothstep(L_FADEOUT_A_1, L_FADEOUT_A_0, Z),
+				0.1 * smoothstep(L_FADEOUT_B_1, L_FADEOUT_B_0, Z));
+			attenuation = depthAttenuation / (1.0 + sqr_attenuation * d2);
+		}
+		else
+			attenuation = falloff / d2; // Explosions and other lights
+		if (rangeSqr > 0.0)
+		{
+			// Fades to 0 at the range, as in ComputeDynamicLights()
+			const float x = distSqr / rangeSqr;
+			const float window = saturate(1.0 - x * x);
+			attenuation *= window * window;
+		}
+		// Cone lights
+		const float coneCos = LightPointDirection[i].w;
+		if (coneCos != 0.0)
+			attenuation *= smoothstep(coneCos, 1.0, max(dot(L, LightPointDirection[i].xyz), 0.0));
+		sum += attenuation * Phase(dot(dirNeg, L), phaseG) * LightPointColor[i].rgb;
+	}
+	return laser_light_intensity * dynamicLightStrength * sum;
+}
+
 #define CLOUDS_MAX_STEPS 128
 
 float4 main(PixelShaderInput input) : SV_TARGET
@@ -192,7 +250,12 @@ float4 main(PixelShaderInput input) : SV_TARGET
 #endif
 	if (OutsideSceneViewport(input.pos.xy))
 		return float4(0.0, 0.0, 0.0, 0.0);
-	const float3 d = WorldRay(input.pos.xy, viewId);
+	// The view ray in the camera's axes and in the world's
+	const float3 dv = ViewRay(input.pos.xy, viewId);
+	const float3 d = float3(dot(viewToWorld[0].xyz, dv), dot(viewToWorld[1].xyz, dv), dot(viewToWorld[2].xyz, dv));
+	// The dynamic lights' coordinates: the camera's axes with Z negated
+	const float3 dvNeg = float3(dv.xy, -dv.z);
+	const bool bDynamicLights = num_lasers > 0 && dynamicLightStrength > 0.0;
 
 	// The nearest surface along this pixel ends the march. The background is cleared to
 	// (0, 0, 32000, 0) (Direct3DDevice.cpp), and surfaces write their coverage in w.
@@ -228,7 +291,10 @@ float4 main(PixelShaderInput input) : SV_TARGET
 				// The light scattered over this step: the in-scattered light is taken as constant
 				// along it, so a (the step's opacity) is its exact integral
 				const float a = 1.0 - exp(-extinction * dens * dt);
-				L += T * a * albedo * InScattered(ofs, d);
+				float3 light = InScattered(ofs, d);
+				if (bDynamicLights)
+					light += DynamicLights(t * dvNeg, dvNeg);
+				L += T * a * albedo * light;
 				T *= 1.0 - a;
 				if (T < 0.01)
 					break;

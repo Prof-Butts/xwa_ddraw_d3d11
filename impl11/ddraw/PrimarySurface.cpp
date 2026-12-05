@@ -8457,7 +8457,14 @@ void PrimarySurface::RenderSpeedEffect()
  */
 template<class CB> static bool FillWorldRayCB(CB& cb, DeviceResources* resources)
 {
-	const GIProjection& p = g_GIMotionCur.proj;
+	// The projection is captured with the frame's first 3D draw. A frame can have none (the
+	// cockpit hidden and nothing else in view), so the last valid one is kept: only the projection
+	// itself is used here (projEye, XWA's projection values and the viewport), and it only changes
+	// with the FOV or the resolution.
+	static GIProjection s_lastProj = {};
+	if (g_GIMotionCur.proj.valid)
+		s_lastProj = g_GIMotionCur.proj;
+	const GIProjection& p = s_lastProj;
 	if (!p.valid)
 		return false;
 	Matrix4 View, Heading;
@@ -8642,7 +8649,48 @@ void PrimarySurface::RenderClouds()
 		return;
 	const PlayerCamera& cam = PlayerDataTable[*g_playerIndex].Camera;
 	const int pos[3] = { cam.PositionX, cam.PositionY, cam.PositionZ };
-	FillCloudsCB(cb, region, pos);
+
+	// XWA's global lights, as the ships are lit: the direction from the game (world axes) and
+	// the shading system's final color (SetLights(), which moves them one slot down when the
+	// headlights take slot 0). The brightest first: only that one shadows the clouds.
+	CloudLight lights[MAX_XWA_LIGHTS];
+	int numLights = 0;
+	const int shift = g_bEnableHeadLights ? 1 : 0;
+	const int xwaLights = min((int)*s_XwaGlobalLightsCount, MAX_XWA_LIGHTS - shift);
+	for (int i = 0; i < xwaLights; i++)
+	{
+		Vector4 L = GetXwaLightDir(i);
+		const float len = sqrtf(L.x * L.x + L.y * L.y + L.z * L.z);
+		const float4& col = g_ShadingSys_PSBuffer.LightColor[i + shift];
+		if (len < 1e-4f || col.x + col.y + col.z <= 0.0f)
+			continue;
+		CloudLight& cl = lights[numLights++];
+		cl.dir[0] = L.x / len; cl.dir[1] = L.y / len; cl.dir[2] = L.z / len;
+		cl.color[0] = col.x; cl.color[1] = col.y; cl.color[2] = col.z;
+	}
+	std::sort(lights, lights + numLights, [](const CloudLight& a, const CloudLight& b) {
+		return a.color[0] + a.color[1] + a.color[2] > b.color[0] + b.color[1] + b.color[2];
+	});
+	FillCloudsCB(cb, region, pos, lights, min(numLights, 4));
+	// The new PBR shading leaves the scene exposed, tonemapped and in sRGB, so the clouds' light
+	// gets the same treatment. The other modes don't tonemap: the clouds' colors are used as they are.
+	cb.tonemap = IsPBRShadingV2Active() ? 1.0f : 0.0f;
+	cb.exposure = g_ShadingSys_PSBuffer.exposure_mult;
+
+	if (g_bShowPlayerPosDiag && (g_iPresentCounter % 60) == 0 && numLights > 0)
+	{
+		// TEMPORARY (Ctrl+Alt+P): the brightest light's world direction, turned into the clouds'
+		// camera axes (X right, Y up, Z forward), to compare with what lights the ships
+		float v[3];
+		for (int c = 0; c < 3; c++)
+			v[c] = cb.viewToWorld[0][c] * lights[0].dir[0] + cb.viewToWorld[1][c] * lights[0].dir[1] +
+				cb.viewToWorld[2][c] * lights[0].dir[2];
+		log_debug("[DBG] [PROF] [CLOUDS] %d lights; brightest: world %0.3f, %0.3f, %0.3f, camera %0.3f, %0.3f, %0.3f, "
+			"color %0.2f, %0.2f, %0.2f",
+			numLights, lights[0].dir[0], lights[0].dir[1], lights[0].dir[2], v[0], v[1], v[2],
+			lights[0].color[0], lights[0].color[1], lights[0].color[2]);
+	}
+
 	// In flat mode without the external HUD, the lighting passes (SSAO, SSDO, deferred) blend the
 	// reticle into the scene (reticleTex, t20), so the clouds would cover it. The shader thins the
 	// clouds where the reticle is. VR and the external HUD draw the reticle after the clouds

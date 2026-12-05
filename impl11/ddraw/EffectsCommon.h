@@ -553,7 +553,7 @@ typedef struct CloudsCBufferStruct {
 	float detailOrigin[3];
 	float detailInvTile;
 	// 272 bytes
-	float cloudColor[3];       // Color * Brightness
+	float cloudColor[3];       // The cloud's color (albedo)
 	float coverage;
 	// 288 bytes
 	float softness;
@@ -563,9 +563,28 @@ typedef struct CloudsCBufferStruct {
 	// 304 bytes
 	float rangeFadeStart;      // m
 	float reticleInScene;      // Flat mode: 1 if the lighting pass blended the reticle into the scene
-	float unused[2];
+	float lightSteps;          // Samples toward the brightest light, for its shadow (0: no shadow)
+	float lightDist;           // m: how far those samples reach
 	// 320 bytes
+	float ambientLight[3];     // The fill light
+	float phaseG;              // The forward lobe's Henyey-Greenstein g
+	// 336 bytes
+	float numLights;           // The lights below, the brightest first
+	float tonemap;             // 1: the scene is already tonemapped (the new PBR shading)
+	float exposure;            // Its exposure (exposure_mult)
+	float unused;
+	// 352 bytes
+	float lightDir[4][4];      // xyz: toward the light, in XWA's world axes
+	float lightColor[4][4];    // rgb: the light's color * SunStrength
+	// 480 bytes
 } CloudsCBuffer;
+
+// A light for the clouds: XWA's global lights, as the ships are lit (Clouds.cpp)
+struct CloudLight
+{
+	float dir[3];   // Toward the light, in XWA's world axes (normalized)
+	float color[3]; // The shading system's color for it (g_ShadingSys_PSBuffer.LightColor)
+};
 
 typedef struct RTConstantsBufferStruct {
 	uint32_t bRTEnable;

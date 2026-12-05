@@ -80,6 +80,12 @@ char *g_sInstEventNames[MAX_INST_EVT] = {
  Contains all the materials for all the OPTs currently loaded
 */
 std::vector<CraftMaterials> g_Materials;
+
+// The explosions' light, unless their .mat file sets it (see Materials.h). The UV isn't (0.5, 0.5)
+// because that point lies on both triangles of the explosion's quad.
+const Vector3 DEFAULT_EXPLOSION_LIGHT_COLOR = Vector3(1.0f, 0.75f, 0.375f);
+const Vector2 DEFAULT_EXPLOSION_LIGHT_UV = Vector2(0.45f, 0.45f);
+const float DEFAULT_EXPLOSION_LIGHT_FALLOFF = 100.0f; // falloff / d^2 = 1 at 10 m
 // List of all the global animated materials used in the current mission.
 // Instance events still have an entry in this array, but they are "templates" used
 // to add ATCs to g_AnimatedInstMaterials below
@@ -1948,6 +1954,10 @@ bool LoadIndividualMATParams(char *OPTname, char *sFileName, bool verbose) {
 			strncpy_s(craftMat.OPTname, OPTname, MAX_OPT_NAME);
 
 			curMaterialTexDef.material = g_DefaultGlobalMaterial;
+			// The explosions' light defaults. The keys read from the file below override them.
+			curMaterialTexDef.material.Light = DEFAULT_EXPLOSION_LIGHT_COLOR;
+			curMaterialTexDef.material.LightUVCoordPos = DEFAULT_EXPLOSION_LIGHT_UV;
+			curMaterialTexDef.material.LightFalloff = DEFAULT_EXPLOSION_LIGHT_FALLOFF;
 			strncpy_s(curMaterialTexDef.texname, "Default", MAX_TEXNAME);
 			// The default material will always be in slot 0:
 			craftMat.MaterialList.push_back(curMaterialTexDef);

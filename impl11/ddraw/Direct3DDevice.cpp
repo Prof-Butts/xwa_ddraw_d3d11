@@ -2527,14 +2527,13 @@ void Direct3DDevice::AddExplosionLights(LPD3DINSTRUCTION instruction, UINT curIn
 	Vector2 UV0, UV1, UV2, UV = texture->material.LightUVCoordPos;
 	Vector3 Light = texture->material.Light;
 	float falloff = texture->material.LightFalloff;
+	// Explosions with a .mat file get these defaults when it's loaded (LoadIndividualMATParams()),
+	// and its own Light, light_uv_coord_pos and light_falloff override them. The ones without a
+	// .mat file get them here.
 	if (abs(Light.x) <= 0.0001f && abs(Light.y) <= 0.0001f && abs(Light.z) <= 0.0001f) {
-		// This explosion's light and UV are not initialized. Provide some
-		// default values...
-
-		// We don't use (0.5, 0.5) because this coordinate will be contained in both
-		// triangles making up the explosion quad
-		UV = Vector2(0.45f, 0.45f);
-		Light = DEFAULT_EXPLOSION_COLOR;
+		// This explosion's light and UV are not initialized: use the defaults...
+		UV = DEFAULT_EXPLOSION_LIGHT_UV;
+		Light = DEFAULT_EXPLOSION_LIGHT_COLOR;
 
 		// ... then write these values back to the texture
 		texture->material.LightUVCoordPos = UV;
@@ -2543,7 +2542,7 @@ void Direct3DDevice::AddExplosionLights(LPD3DINSTRUCTION instruction, UINT curIn
 
 	// If the falloff isn't set for this explosion, then set a default value
 	if (falloff == 0.0f) {
-		falloff = DEFAULT_DYNAMIC_LIGHT_FALLOFF;
+		falloff = DEFAULT_EXPLOSION_LIGHT_FALLOFF;
 		texture->material.LightFalloff = falloff;
 	}
 
@@ -2571,9 +2570,14 @@ void Direct3DDevice::AddExplosionLights(LPD3DINSTRUCTION instruction, UINT curIn
 		float u, v;
 		if (IsInsideTriangle(UV, UV0, UV1, UV2, &u, &v)) {
 			P = tempv0 + u * (tempv2 - tempv0) + v * (tempv1 - tempv0);
-			// Don't add lights that are too close to the origin: they'll produce an annoying
-			// white flash
-			if (fabs(P.x > 2.5f) && fabs(P.y > 2.5f) && fabs(P.z > 2.5f))
+			// InverseTransformProjectionScreen() gives XWA's camera axes, where Y points down. The
+			// lights are in the G-buffer's metric space (Y up), like the lasers' (AddLaserLights()
+			// in EffectsRenderer.cpp flips Y too). Without this, the light was mirrored vertically.
+			P.y = -P.y;
+			// Don't add lights within 2.5 m of the camera (explosions inside the cockpit): they'll
+			// produce an annoying white flash. This used to test fabs(P.x > 2.5f) && ..., which
+			// only kept the explosions right of and below the view's center.
+			if (P.x * P.x + P.y * P.y + P.z * P.z > 2.5f * 2.5f)
 				g_LaserList.insert(P, Light, {}, falloff, 0.0f);
 		}
 

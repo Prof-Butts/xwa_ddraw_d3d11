@@ -987,6 +987,14 @@ typedef struct TexnameStruct {
  Contains all the materials for all the OPTs currently loaded
 */
 extern std::vector<CraftMaterials> g_Materials;
+
+// The explosions' light (Light, light_uv_coord_pos and light_falloff), unless their .mat file
+// (Materials\dat-<GroupId>.mat) sets it. The light is falloff / d^2 times the color: the
+// default falloff gives the full color 10 m from the explosion.
+extern const Vector3 DEFAULT_EXPLOSION_LIGHT_COLOR;
+extern const Vector2 DEFAULT_EXPLOSION_LIGHT_UV;
+extern const float DEFAULT_EXPLOSION_LIGHT_FALLOFF;
+
 // List of all materials with animated textures. OPTs may re-use the same
 // texture several times in different areas. If this texture has an animation,
 // then the animation will be rendered multiple times on the screen. In order

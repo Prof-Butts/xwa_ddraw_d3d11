@@ -2561,8 +2561,14 @@ static bool MergeDynamicLights(VectorColor& a, const VectorColor& b)
 	a.col.x += b.col.x * bScale;
 	a.col.y += b.col.y * bScale;
 	a.col.z += b.col.z * bScale;
+	// Their clouds-only strength (light_cloud_strength), weighted by their brightness
+	a.cloudStrength += (b.cloudStrength - a.cloudStrength) * w;
 	return true;
 }
+
+// The clouds-only strength (light_cloud_strength) of each light in g_ShadingSys_PSBuffer.LightPoint*
+// (SetLights() fills it, RenderClouds() reads it)
+static float g_fDynamicLightCloudStrength[MAX_CB_POINT_LIGHTS] = {};
 
 void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 	Vector4 light;
@@ -3038,6 +3044,8 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 			g_ShadingSys_PSBuffer.LightPointDirection[i].y = lights[i].dir.y;
 			g_ShadingSys_PSBuffer.LightPointDirection[i].z = lights[i].dir.z;
 			g_ShadingSys_PSBuffer.LightPointDirection[i].w = lights[i].angle;
+
+			g_fDynamicLightCloudStrength[i] = lights[i].cloudStrength;
 		}
 	}
 	else
@@ -8690,6 +8698,9 @@ void PrimarySurface::RenderClouds()
 	// gets the same treatment. The other modes don't tonemap: the clouds' colors are used as they are.
 	cb.tonemap = IsPBRShadingV2Active() ? 1.0f : 0.0f;
 	cb.exposure = g_ShadingSys_PSBuffer.exposure_mult;
+	// The dynamic lights' clouds-only strength (light_cloud_strength in their materials)
+	for (uint32_t i = 0; i < MAX_CB_POINT_LIGHTS; i++)
+		cb.dynamicLightCloudStrength[i] = i < g_ShadingSys_PSBuffer.num_lasers ? g_fDynamicLightCloudStrength[i] : 0.0f;
 
 	if (g_bShowPlayerPosDiag && (g_iPresentCounter % 60) == 0 && numLights > 0)
 	{

@@ -4729,10 +4729,12 @@ HRESULT DeviceResources::LoadMainResources()
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_FogGridVR, sizeof(g_FogGridVR), nullptr, &_fogGridPS_VR)))
 		return hr;
 
-	// Volumetric clouds
-	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_Clouds, sizeof(g_Clouds), nullptr, &_cloudsPS)))
+	// Volumetric clouds. Shader model 5.0: only with feature level 11. Without it, there are no clouds.
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_Clouds, sizeof(g_Clouds), nullptr, &_cloudsPS)))
 		return hr;
-	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsVR, sizeof(g_CloudsVR), nullptr, &_cloudsPS_VR)))
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsVR, sizeof(g_CloudsVR), nullptr, &_cloudsPS_VR)))
 		return hr;
 
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))
@@ -5286,10 +5288,12 @@ HRESULT DeviceResources::LoadResources()
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_FogGridVR, sizeof(g_FogGridVR), nullptr, &_fogGridPS_VR)))
 		return hr;
 
-	// Volumetric clouds
-	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_Clouds, sizeof(g_Clouds), nullptr, &_cloudsPS)))
+	// Volumetric clouds. Shader model 5.0: only with feature level 11. Without it, there are no clouds.
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_Clouds, sizeof(g_Clouds), nullptr, &_cloudsPS)))
 		return hr;
-	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsVR, sizeof(g_CloudsVR), nullptr, &_cloudsPS_VR)))
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsVR, sizeof(g_CloudsVR), nullptr, &_cloudsPS_VR)))
 		return hr;
 
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))
@@ -5631,8 +5635,8 @@ HRESULT DeviceResources::LoadResources()
 		return hr;
 
 	// Volumetric clouds
-	constantBufferDesc.ByteWidth = 480;
-	static_assert(sizeof(CloudsCBuffer) == 480, "sizeof(CloudsCBuffer) must be 480");
+	constantBufferDesc.ByteWidth = 544;
+	static_assert(sizeof(CloudsCBuffer) == 544, "sizeof(CloudsCBuffer) must be 544");
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_cloudsConstantBuffer)))
 		return hr;
 

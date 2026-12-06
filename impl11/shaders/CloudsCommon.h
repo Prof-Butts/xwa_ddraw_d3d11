@@ -8,11 +8,13 @@
  * edges. The color and opacity are accumulated front to back, and the result is blended over the
  * scene as premultiplied alpha.
  *
- * The light at each sample: an ambient fill, plus XWA's global lights (the brightest first) with
- * a two-lobe Henyey-Greenstein phase function (a bright rim when looking toward a light). The
- * brightest light is also shadowed by the cloud itself: a few base-density samples toward it
- * give the optical depth, and two "octaves" of attenuation (Wrenninge's approximation of
- * multiple scattering) keep thick clouds from going black.
+ * The light at each sample: the scene's ambient light, plus XWA's global lights as they light
+ * the ships (the shadow casters first) with a two-lobe Henyey-Greenstein phase function (a bright
+ * rim when looking toward a light). The first light, if it casts shadows, is also shadowed by the
+ * cloud itself: a few base-density samples toward it give the optical depth, and two "octaves"
+ * of attenuation (Wrenninge's approximation of multiple scattering) keep thick clouds from going
+ * black. The lasers, explosions and light emitters are integrated analytically along each step
+ * (DynamicLightsOverStep()), only for the ones whose range the pixel's ray goes through.
  *
  * The camera's position reaches the shader already wrapped into each texture's tile (baseOrigin,
  * detailOrigin, computed in double precision on the CPU), so the shader only adds small offsets.
@@ -79,8 +81,10 @@ cbuffer ConstantBuffer : register(b13)
 	float  dynamicLightStrength; // Scales the lasers', explosions' and light emitters' light (0: off)
 	// 352 bytes
 	float4 lightDir[4];    // xyz: toward the light, in XWA's world axes
-	float4 lightColor[4];  // rgb: the light's color * SunStrength
+	float4 lightColor[4];  // rgb: the light's color * LightStrength
 	// 480 bytes
+	float4 dynamicLightCloudStrength[4]; // Per dynamic light (LightPoint*, 4 per float4): light_cloud_strength
+	// 544 bytes
 };
 
 #include "WorldRayCommon.h"
@@ -191,50 +195,106 @@ float3 InScattered(float3 ofs, float3 d)
 	return light;
 }
 
-// The light of the lasers, explosions and light-emitting materials (g_LaserList in ddraw) at a
-// sample, per unit of cloud color, without shadows. The same attenuation, range and cone as
-// ComputeDynamicLights() (PBRAddV2Common.h), in its coordinates: metric camera space with Z
-// negated. The phase function takes the place of the surfaces' N.L. posNeg: the sample,
-// dirNeg: the view ray, both in those coordinates.
-float3 DynamicLights(float3 posNeg, float3 dirNeg)
+// The lasers, explosions and light-emitting materials (g_LaserList in ddraw) are in the
+// coordinates of ComputeDynamicLights() (PBRAddV2Common.h): metric camera space with Z negated.
+// The view ray is t * dirNeg in those coordinates (the camera is at the origin).
+
+// The lights whose range the view ray goes through before tEnd, as a bit mask (num_lasers <= 16).
+// Computed once per pixel, so each step only looks at those.
+uint DynamicLightMask(float3 dirNeg, float tEnd)
 {
-	float3 sum = 0.0;
+	uint mask = 0;
 	[loop]
 	for (uint i = 0; i < num_lasers; i++)
 	{
-		float3 L = LightPoint[i].xyz - posNeg;
+		const float3 P = LightPoint[i].xyz;
+		const float tc = dot(P, dirNeg);            // Where the ray passes closest to the light
+		const float h2 = dot(P, P) - tc * tc;       // How close, squared
 		const float rangeSqr = LightPointColor[i].w; // 0: no limit
-		const float distSqr = dot(L, L);
-		[branch]
-		if (rangeSqr > 0.0 && distSqr >= rangeSqr)
-			continue;
-		L *= rsqrt(max(distSqr, 1e-6));
-		// Within a meter of the light, its light stops growing: a sample can land right on it
-		const float d2 = max(distSqr, 1.0);
-		const float Z = -LightPoint[i].z; // The light's depth
-		const float falloff = LightPoint[i].w;
-		float attenuation;
-		if (falloff == 0.0)
-		{
-			// Lasers
-			const float depthAttenuation = max(0.15 * smoothstep(L_FADEOUT_A_1, L_FADEOUT_A_0, Z),
-				0.1 * smoothstep(L_FADEOUT_B_1, L_FADEOUT_B_0, Z));
-			attenuation = depthAttenuation / (1.0 + sqr_attenuation * d2);
-		}
-		else
-			attenuation = falloff / d2; // Explosions and other lights
 		if (rangeSqr > 0.0)
 		{
-			// Fades to 0 at the range, as in ComputeDynamicLights()
-			const float x = distSqr / rangeSqr;
-			const float window = saturate(1.0 - x * x);
-			attenuation *= window * window;
+			if (h2 >= rangeSqr)
+				continue;
+			const float halfChord = sqrt(rangeSqr - h2);
+			if (tc + halfChord <= 0.0 || tc - halfChord >= tEnd)
+				continue;
 		}
-		// Cone lights
+		mask |= 1u << i;
+	}
+	return mask;
+}
+
+// The dynamic lights' light scattered over the step [t0, t1] of the view ray, per unit of
+// extinction and cloud color, relative to the transmittance at t0 (sigma: the step's
+// extinction, taken as constant over it). Each light's falloff is integrated exactly along the
+// step, so a light smaller than the step still adds all its light (sampling it at one point
+// missed it, or made it flicker):
+//   falloff / d^2:         integral of 1 / (h^2 + (t - tc)^2) = (atan((b - tc) / h) - atan((a - tc) / h)) / h
+//   lasers, 1 / (1 + k d^2): the same, with h^2 + 1 / k, times 1 / k
+// where tc is where the ray passes closest to the light and h how close. The step is clipped
+// to the light's range (instead of ComputeDynamicLights()' fade to 0 there, where the light is
+// already too faint to see). The cone, the phase and the transmittance are taken where the
+// step passes closest to the light.
+float3 DynamicLightsOverStep(uint mask, float3 dirNeg, float t0, float t1, float sigma)
+{
+	float3 sum = 0.0;
+	uint m = mask;
+	[loop]
+	while (m != 0)
+	{
+		const uint i = firstbitlow(m);
+		m &= m - 1;
+		const float3 P = LightPoint[i].xyz;
+		const float tc = dot(P, dirNeg);
+		const float h2 = max(dot(P, P) - tc * tc, 0.0);
+		// The part of the step inside the light's range
+		float a = t0, b = t1;
+		const float rangeSqr = LightPointColor[i].w;
+		if (rangeSqr > 0.0)
+		{
+			const float halfChord = sqrt(max(rangeSqr - h2, 0.0));
+			a = max(a, tc - halfChord);
+			b = min(b, tc + halfChord);
+		}
+		if (b <= a)
+			continue;
+
+		const float falloff = LightPoint[i].w;
+		float integral;
+		if (falloff == 0.0)
+		{
+			// Lasers: depthAttenuation / (1 + k d^2), where the depth attenuation fades with the
+			// laser's distance to the camera
+			const float Z = -P.z;
+			const float depthAttenuation = max(0.15 * smoothstep(L_FADEOUT_A_1, L_FADEOUT_A_0, Z),
+				0.1 * smoothstep(L_FADEOUT_B_1, L_FADEOUT_B_0, Z));
+			const float k = sqr_attenuation;
+			if (k > 0.0)
+			{
+				const float h = sqrt(max(h2 + 1.0 / k, 1.0));
+				integral = depthAttenuation / k * (atan((b - tc) / h) - atan((a - tc) / h)) / h;
+			}
+			else
+				integral = depthAttenuation * (b - a); // No falloff
+		}
+		else
+		{
+			// Explosions and other lights: falloff / d^2. Within a meter of the light, its light
+			// stops growing (h >= 1).
+			const float h = sqrt(max(h2, 1.0));
+			integral = falloff * (atan((b - tc) / h) - atan((a - tc) / h)) / h;
+		}
+
+		// Where the step passes closest to the light: the cone, the phase and the transmittance
+		const float tm = clamp(tc, a, b);
+		const float3 L = normalize(P - tm * dirNeg); // Toward the light
+		float cone = 1.0;
 		const float coneCos = LightPointDirection[i].w;
 		if (coneCos != 0.0)
-			attenuation *= smoothstep(coneCos, 1.0, max(dot(L, LightPointDirection[i].xyz), 0.0));
-		sum += attenuation * Phase(dot(dirNeg, L), phaseG) * LightPointColor[i].rgb;
+			cone = smoothstep(coneCos, 1.0, max(dot(L, LightPointDirection[i].xyz), 0.0));
+		// light_cloud_strength: the material's own scale for the clouds
+		const float cloudStrength = dynamicLightCloudStrength[i >> 2][i & 3];
+		sum += exp(-sigma * (tm - t0)) * integral * cone * cloudStrength * Phase(dot(dirNeg, L), phaseG) * LightPointColor[i].rgb;
 	}
 	return laser_light_intensity * dynamicLightStrength * sum;
 }
@@ -255,7 +315,6 @@ float4 main(PixelShaderInput input) : SV_TARGET
 	const float3 d = float3(dot(viewToWorld[0].xyz, dv), dot(viewToWorld[1].xyz, dv), dot(viewToWorld[2].xyz, dv));
 	// The dynamic lights' coordinates: the camera's axes with Z negated
 	const float3 dvNeg = float3(dv.xy, -dv.z);
-	const bool bDynamicLights = num_lasers > 0 && dynamicLightStrength > 0.0;
 
 	// The nearest surface along this pixel ends the march. The background is cleared to
 	// (0, 0, 32000, 0) (Direct3DDevice.cpp), and surfaces write their coverage in w.
@@ -263,6 +322,9 @@ float4 main(PixelShaderInput input) : SV_TARGET
 	float tEnd = range;
 	if (Pw.w > 0.0 && Pw.z > 0.0 && Pw.z < 31999.0)
 		tEnd = min(tEnd, length(Pw.xyz));
+
+	// The dynamic lights this pixel's ray passes through
+	const uint lightMask = (num_lasers > 0 && dynamicLightStrength > 0.0) ? DynamicLightMask(dvNeg, tEnd) : 0;
 
 	// The samples are spread quadratically, t = range * u^2: dense near the camera, where the
 	// clouds cover the most pixels, and sparse far away
@@ -280,7 +342,8 @@ float4 main(PixelShaderInput input) : SV_TARGET
 			break;
 		const float u = (i + jitter) / cloudSteps;
 		const float t = min(range * u * u, tEnd);
-		const float dt = t - tPrev;
+		const float t0 = tPrev; // The step is [t0, t]
+		const float dt = t - t0;
 		tPrev = t;
 		if (dt > 0.0)
 		{
@@ -288,13 +351,15 @@ float4 main(PixelShaderInput input) : SV_TARGET
 			const float dens = Density(ofs) * saturate((range - t) / fadeLen);
 			if (dens > 0.0)
 			{
-				// The light scattered over this step: the in-scattered light is taken as constant
-				// along it, so a (the step's opacity) is its exact integral
-				const float a = 1.0 - exp(-extinction * dens * dt);
-				float3 light = InScattered(ofs, d);
-				if (bDynamicLights)
-					light += DynamicLights(t * dvNeg, dvNeg);
-				L += T * a * albedo * light;
+				// The light scattered over this step. The sun's and the ambient light are taken
+				// as constant along it, so a (the step's opacity) is their exact integral. The
+				// dynamic lights are integrated along the step.
+				const float sigma = extinction * dens;
+				const float a = 1.0 - exp(-sigma * dt);
+				float3 scattered = a * InScattered(ofs, d);
+				if (lightMask != 0)
+					scattered += sigma * DynamicLightsOverStep(lightMask, dvNeg, t0, t, sigma);
+				L += T * albedo * scattered;
 				T *= 1.0 - a;
 				if (T < 0.01)
 					break;

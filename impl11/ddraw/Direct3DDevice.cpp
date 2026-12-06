@@ -2511,7 +2511,9 @@ void Direct3DDevice::AddLaserLights(LPD3DINSTRUCTION instruction, UINT curIndex,
 		float u, v;
 		if (IsInsideTriangle(UV, UV0, UV1, UV2, &u, &v)) {
 			P = tempv0 + u * (tempv2 - tempv0) + v * (tempv1 - tempv0);
-			g_LaserList.insert(P, texture->_textureData.material.Light);
+			// light_strength scales the light; light_cloud_strength scales it again on the clouds
+			g_LaserList.insert(P, texture->_textureData.material.LightStrength * texture->_textureData.material.Light,
+				{}, 0.0f, 0.0f, texture->_textureData.material.LightCloudStrength);
 		}
 
 		if (!g_config.D3dHookExists) triangle++;
@@ -2578,7 +2580,9 @@ void Direct3DDevice::AddExplosionLights(LPD3DINSTRUCTION instruction, UINT curIn
 			// produce an annoying white flash. This used to test fabs(P.x > 2.5f) && ..., which
 			// only kept the explosions right of and below the view's center.
 			if (P.x * P.x + P.y * P.y + P.z * P.z > 2.5f * 2.5f)
-				g_LaserList.insert(P, Light, {}, falloff, 0.0f);
+				// light_strength scales the light; light_cloud_strength scales it again on the clouds
+				g_LaserList.insert(P, texture->material.LightStrength * Light, {}, falloff, 0.0f,
+					texture->material.LightCloudStrength);
 		}
 
 		if (!g_config.D3dHookExists) triangle++;

@@ -492,6 +492,8 @@ struct Material {
 	Vector2 LightUVCoordPos;
 	float LightFalloff;
 	float LightAngle;
+	float LightStrength;      // light_strength: scales this light (the ships and the clouds)
+	float LightCloudStrength; // light_cloud_strength: scales it again on the volumetric clouds only
 	bool IsLightEmitter;
 	bool  IsLava;
 	float LavaSpeed;
@@ -594,6 +596,8 @@ struct Material {
 		LightUVCoordPos = Vector2(0.1f, 0.5f);
 		LightFalloff = 0.0f;
 		LightAngle = 0.0f;
+		LightStrength = 1.0f;
+		LightCloudStrength = 1.0f;
 		IsLightEmitter = false;
 		NoBloom = false;
 		IsLava = false;

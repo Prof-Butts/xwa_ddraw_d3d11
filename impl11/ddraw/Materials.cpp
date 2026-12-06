@@ -1372,6 +1372,14 @@ void ReadMaterialLine(char* buf, Material* curMaterial, char *OPTname) {
 	else if (_stricmp(param, "light_angle") == 0) {
 		curMaterial->LightAngle = cos(fValue * DEG_TO_RAD);
 	}
+	else if (_stricmp(param, "light_strength") == 0) {
+		// Scales the light (Light), wherever it lights: the ships and the clouds
+		curMaterial->LightStrength = max(0.0f, fValue);
+	}
+	else if (_stricmp(param, "light_cloud_strength") == 0) {
+		// Scales the light again, on the volumetric clouds only
+		curMaterial->LightCloudStrength = max(0.0f, fValue);
+	}
 	else if (_stricmp(param, "NoBloom") == 0) {
 		curMaterial->NoBloom = (bool)fValue;
 		//log_debug("[DBG] NoBloom: %d", curMaterial->NoBloom);

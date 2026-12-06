@@ -575,8 +575,10 @@ typedef struct CloudsCBufferStruct {
 	float dynamicLightStrength; // Scales the lasers', explosions' and light emitters' light (0: off)
 	// 352 bytes
 	float lightDir[4][4];      // xyz: toward the light, in XWA's world axes
-	float lightColor[4][4];    // rgb: the light's color * SunStrength
+	float lightColor[4][4];    // rgb: the light's color * LightStrength
 	// 480 bytes
+	float dynamicLightCloudStrength[MAX_CB_POINT_LIGHTS]; // Per dynamic light (LightPoint*): light_cloud_strength
+	// 544 bytes
 } CloudsCBuffer;
 
 // A light for the clouds: XWA's global lights, as the ships are lit (Clouds.cpp)
@@ -741,6 +743,7 @@ public:
 	Vector3 dir;
 	float falloff;
 	float angle;
+	float cloudStrength; // Scales its light on the volumetric clouds only (light_cloud_strength)
 };
 
 class SmallestK {
@@ -758,7 +761,7 @@ public:
 		_size = 0;
 	}
 
-	void insert(Vector3 P, Vector3 col, Vector3 dir={}, float falloff=0.0f, float angle=0.0f);
+	void insert(Vector3 P, Vector3 col, Vector3 dir={}, float falloff=0.0f, float angle=0.0f, float cloudStrength=1.0f);
 	void remove_duplicates();
 };
 

@@ -249,7 +249,7 @@ GetZIPImageMetadataFun         GetZIPImageMetadata = nullptr;
 
 std::vector<std::string> Tokenize(const std::string& str, const char* delimiters);
 
-void SmallestK::insert(Vector3 P, Vector3 col, Vector3 dir, float falloff, float angle) {
+void SmallestK::insert(Vector3 P, Vector3 col, Vector3 dir, float falloff, float angle, float cloudStrength) {
 	int i = _size - 1;
 	while (i >= 0 && P.z < _elems[i].P.z) {
 		float dx = fabs(_elems[i].P.x - P.x);
@@ -271,6 +271,7 @@ void SmallestK::insert(Vector3 P, Vector3 col, Vector3 dir, float falloff, float
 		_elems[i + 1].falloff = falloff;
 		_elems[i + 1].angle = angle;
 		_elems[i + 1].dir = dir;
+		_elems[i + 1].cloudStrength = cloudStrength;
 		if (_size < MAX_CB_POINT_LIGHTS)
 			_size++;
 	}

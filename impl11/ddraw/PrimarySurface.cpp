@@ -8732,6 +8732,8 @@ void PrimarySurface::RenderClouds()
 			nearest >= 0 ? -g_ShadingSys_PSBuffer.LightPoint[nearest].z : 0.0f,
 			nearest >= 0 ? g_ShadingSys_PSBuffer.LightPoint[nearest].w : 0.0f,
 			nearest >= 0 ? sqrtf(g_ShadingSys_PSBuffer.LightPointColor[nearest].w) : 0.0f);
+		log_debug("[DBG] [PROF] [CLOUDS] camera altitude along FadeAxis: %0.0f m%s",
+			GetCloudsAltitude(region, pos), cb.fadeEnabled > 0.5f ? "" : " (no layers in this region)");
 	}
 
 	// In flat mode without the external HUD, the lighting passes (SSAO, SSDO, deferred) blend the

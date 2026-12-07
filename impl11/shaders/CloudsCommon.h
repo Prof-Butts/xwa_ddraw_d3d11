@@ -16,6 +16,10 @@
  * black. The lasers, explosions and light emitters are integrated analytically along each step
  * (DynamicLightsOverStep()), only for the ones whose range the pixel's ray goes through.
  *
+ * Optionally, two layers (FadeStart, FadeEnd): along an axis, the coverage and the extinction
+ * blend from the lower layer's to the upper one's (LayerAt()). When one layer has no clouds, each
+ * ray is clipped to the other side of the plane, so its samples aren't spent on empty space.
+ *
  * The camera's position reaches the shader already wrapped into each texture's tile (baseOrigin,
  * detailOrigin, computed in double precision on the CPU), so the shader only adds small offsets.
  */
@@ -85,6 +89,14 @@ cbuffer ConstantBuffer : register(b13)
 	// 480 bytes
 	float4 dynamicLightCloudStrength[4]; // Per dynamic light (LightPoint*, 4 per float4): light_cloud_strength
 	// 544 bytes
+	float3 fadeAxis;       // The layers' "up" (FadeAxis), unit length, in XWA's world axes
+	float  fadeCamAlt;     // m: the camera's altitude along fadeAxis minus FadeStart
+	// 560 bytes
+	float  fadeInvWidth;   // 1 / (FadeEnd - FadeStart), 1/m
+	float  upperCoverage;  // The coverage past FadeEnd
+	float  upperExtinction; // The extinction past FadeEnd (1/m)
+	float  fadeEnabled;    // 1: the clouds change from the lower layer to the upper one along fadeAxis
+	// 576 bytes
 };
 
 #include "WorldRayCommon.h"
@@ -117,20 +129,47 @@ float InterleavedGradientNoise(float2 px)
 	return frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
 }
 
-// The cloud's base shape (0..1) at a point, given as an offset from the camera (m), without the
-// detail. The shadow samples use it: the detail would cost a lot there for little difference.
-float BaseDensity(float3 ofs)
+// The layers (FadeStart, FadeEnd): the coverage and the extinction at a point, given as an offset
+// from the camera (m). The lower layer's below FadeStart, the upper one's past FadeEnd, and a
+// smooth blend in between. Blending the coverage (not just the density) makes the clouds shrink
+// and break up toward the upper layer, like the top of a cloud deck.
+struct Layer
 {
-	const float b = texBase.SampleLevel(samWrap, baseOrigin + ofs * baseInvTile, 0).r;
-	// The base noise is equalized: b > 1 - coverage over exactly that fraction of space
-	const float lo = 1.0 - coverage;
-	return saturate((b - lo) / max(min(softness, coverage), 0.01));
+	float coverage;
+	float extinction;
+};
+
+Layer LayerAt(float3 ofs)
+{
+	Layer l;
+	l.coverage = coverage;
+	l.extinction = extinction;
+	if (fadeEnabled > 0.5)
+	{
+		const float f = smoothstep(0.0, 1.0, (fadeCamAlt + dot(ofs, fadeAxis)) * fadeInvWidth);
+		l.coverage = lerp(coverage, upperCoverage, f);
+		l.extinction = lerp(extinction, upperExtinction, f);
+	}
+	return l;
 }
 
-// The cloud density (0..1) at a point, given as an offset from the camera (m)
-float Density(float3 ofs)
+// The cloud's base shape (0..1) at a point, given as an offset from the camera (m), without the
+// detail, for a coverage cov. The shadow samples use it: the detail would cost a lot there for
+// little difference.
+float BaseDensity(float3 ofs, float cov)
 {
-	float d = BaseDensity(ofs);
+	if (cov <= 0.0)
+		return 0.0;
+	const float b = texBase.SampleLevel(samWrap, baseOrigin + ofs * baseInvTile, 0).r;
+	// The base noise is equalized: b > 1 - coverage over exactly that fraction of space
+	const float lo = 1.0 - cov;
+	return saturate((b - lo) / max(min(softness, cov), 0.01));
+}
+
+// The cloud density (0..1) at a point, given as an offset from the camera (m), for a coverage cov
+float Density(float3 ofs, float cov)
+{
+	float d = BaseDensity(ofs, cov);
 	if (d > 0.0 && detail > 0.0)
 	{
 		// The detail eats away the thin parts (the edges) and leaves the cores mostly alone
@@ -167,10 +206,12 @@ float LightOpticalDepth(float3 ofs)
 			break;
 		const float u = (k + 1.0) / lightSteps;
 		const float s = lightDist * u * u;
-		depth += BaseDensity(ofs + s * lightDir[0].xyz) * (s - prev);
+		const float3 p = ofs + s * lightDir[0].xyz;
+		const Layer l = LayerAt(p);
+		depth += l.extinction * BaseDensity(p, l.coverage) * (s - prev);
 		prev = s;
 	}
-	return extinction * depth;
+	return depth;
 }
 
 // The light that a sample at ofs scatters toward the camera, per unit of cloud color, for a view
@@ -323,38 +364,79 @@ float4 main(PixelShaderInput input) : SV_TARGET
 	if (Pw.w > 0.0 && Pw.z > 0.0 && Pw.z < 31999.0)
 		tEnd = min(tEnd, length(Pw.xyz));
 
+	// The layers: when one of them is empty (coverage 0), only the part of the ray on the other
+	// side of the plane can have clouds. The samples are spread over that part [tStart, tStop],
+	// and the pixel is skipped when there's none (above a cloud deck, looking up).
+	float tStart = 0.0, tStop = range;
+	if (fadeEnabled > 0.5)
+	{
+		const float da = dot(d, fadeAxis); // How fast the altitude changes along the ray
+		// Altitudes relative to FadeStart: alt(t) = fadeCamAlt + t * da. The lower layer ends at
+		// 0 (FadeStart) and the upper one starts at 1 / fadeInvWidth (FadeEnd).
+		if (upperCoverage <= 0.0)
+		{
+			// Clouds only below FadeEnd: alt(t) < 1 / fadeInvWidth
+			const float rel = 1.0 / fadeInvWidth - fadeCamAlt;
+			if (abs(da) < 1e-6)
+				tStop = rel > 0.0 ? tStop : 0.0;
+			else if (da > 0.0)
+				tStop = min(tStop, rel / da);
+			else
+				tStart = max(tStart, rel / da);
+		}
+		if (coverage <= 0.0)
+		{
+			// Clouds only above FadeStart: alt(t) > 0
+			const float rel = -fadeCamAlt;
+			if (abs(da) < 1e-6)
+				tStop = rel < 0.0 ? tStop : 0.0;
+			else if (da > 0.0)
+				tStart = max(tStart, rel / da);
+			else
+				tStop = min(tStop, rel / da);
+		}
+	}
+	// The march ends at the layers' end or at the nearest surface
+	tEnd = min(tEnd, tStop);
+	if (tStart >= tEnd)
+		return float4(0.0, 0.0, 0.0, 0.0);
+
 	// The dynamic lights this pixel's ray passes through
 	const uint lightMask = (num_lasers > 0 && dynamicLightStrength > 0.0) ? DynamicLightMask(dvNeg, tEnd) : 0;
 
-	// The samples are spread quadratically, t = range * u^2: dense near the camera, where the
-	// clouds cover the most pixels, and sparse far away
+	// The samples are spread quadratically, t = tStart + len * u^2: dense near the camera (or
+	// where the clouds start), where the clouds cover the most pixels, and sparse far away. len
+	// ignores the surfaces, so that the samples don't crowd in front of a ship and shift as it
+	// moves.
+	const float len = tStop - tStart;
 	const float jitter = InterleavedGradientNoise(input.pos.xy);
 	const float fadeLen = max(range - rangeFadeStart, 1.0);
 	// The lighting is linear: the color is given in sRGB when the scene is tonemapped
 	const float3 albedo = tonemap > 0.5 ? SRGBToLinear(cloudColor) : cloudColor;
 	float T = 1.0;        // The transmittance so far
 	float3 L = 0.0;       // The light scattered toward the camera so far
-	float tPrev = 0.0;
+	float tPrev = tStart;
 	[loop]
 	for (int i = 0; i < CLOUDS_MAX_STEPS; i++)
 	{
 		if (i >= (int)cloudSteps)
 			break;
 		const float u = (i + jitter) / cloudSteps;
-		const float t = min(range * u * u, tEnd);
+		const float t = min(tStart + len * u * u, tEnd);
 		const float t0 = tPrev; // The step is [t0, t]
 		const float dt = t - t0;
 		tPrev = t;
 		if (dt > 0.0)
 		{
 			const float3 ofs = t * d;
-			const float dens = Density(ofs) * saturate((range - t) / fadeLen);
+			const Layer layer = LayerAt(ofs);
+			const float dens = Density(ofs, layer.coverage) * saturate((range - t) / fadeLen);
 			if (dens > 0.0)
 			{
 				// The light scattered over this step. The sun's and the ambient light are taken
 				// as constant along it, so a (the step's opacity) is their exact integral. The
 				// dynamic lights are integrated along the step.
-				const float sigma = extinction * dens;
+				const float sigma = layer.extinction * dens;
 				const float a = 1.0 - exp(-sigma * dt);
 				float3 scattered = a * InScattered(ofs, d);
 				if (lightMask != 0)

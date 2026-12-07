@@ -20,6 +20,17 @@
  *   Region1DetailSize = 50              ; m: the size of that small noise
  *   Region1Range      = 3000            ; m: how far the clouds are drawn (they fade out before it)
  *   Region1Drift      = 0, 0, 0         ; m/s: wind, in XWA's world axes (Z up)
+ *
+ * Two layers (optional): the settings above are the lower layer. Past an altitude along FadeAxis
+ * the clouds change to the upper layer, which can have no clouds at all (a cloud deck you climb
+ * out of). Setting FadeStart or FadeEnd turns this on. The altitude is in the region's own
+ * coordinates, in meters (Ctrl+Alt+P in developer mode logs the camera's).
+ *   Region1FadeAxis   = 0, 0, 1         ; The layers' "up", in XWA's world axes (Z up); any direction
+ *   Region1FadeStart  = 2000            ; m: the lower layer ends here...
+ *   Region1FadeEnd    = 2500            ; m: ...and the upper one starts here (FadeEnd < FadeStart turns "up" around)
+ *   Region1UpperCoverage = 0            ; 0..1: the upper layer's coverage (default 0: no clouds)
+ *   Region1UpperOpacity  = 0.6          ; 0..1: the upper layer's opacity (default: Opacity)
+ *
  *   AllRegionsSteps   = 48              ; Samples per ray (temporary: quality goes to SSAO.cfg later)
  *   AllRegionsLightSteps = 4            ; Samples toward the sun for the clouds' own shadows, 0..8 (0: none; temporary too)
  */
@@ -52,6 +63,13 @@ namespace
 		float drift[3] = { 0.0f, 0.0f, 0.0f };
 		float steps = 48.0f;
 		float lightSteps = 4.0f;
+		// The two layers
+		bool  fade = false;
+		float fadeAxis[3] = { 0.0f, 0.0f, 1.0f };
+		float fadeStart = 0.0f;
+		float fadeEnd = 0.0f;
+		float upperCoverage = 0.0f;
+		float upperOpacity = -1.0f; // < 0: the same as opacity
 	};
 
 	// The base texture's tile holds BASE_CELLS cloud shapes along each axis (its lowest noise
@@ -116,6 +134,42 @@ namespace
 		GetVec3(lines, region, "Drift", s.drift);
 		s.steps      = min(max(GetFloat(lines, region, "Steps", def.steps), 4.0f), 128.0f);
 		s.lightSteps = min(max(GetFloat(lines, region, "LightSteps", def.lightSteps), 0.0f), 8.0f);
+
+		// The layers: on if FadeStart or FadeEnd is set, here or in AllRegions
+		s.fade = def.fade || !GetFileKeyValue(lines, Key(region, "FadeStart")).empty() ||
+			!GetFileKeyValue(lines, Key(region, "FadeEnd")).empty();
+		s.fadeStart = GetFloat(lines, region, "FadeStart", def.fadeStart);
+		s.fadeEnd = GetFloat(lines, region, "FadeEnd", def.fadeEnd);
+		GetVec3(lines, region, "FadeAxis", s.fadeAxis);
+		s.upperCoverage = min(max(GetFloat(lines, region, "UpperCoverage", def.upperCoverage), 0.0f), 1.0f);
+		s.upperOpacity = GetFloat(lines, region, "UpperOpacity", def.upperOpacity);
+		if (s.upperOpacity >= 0.0f)
+			s.upperOpacity = min(s.upperOpacity, 0.9999f);
+	}
+
+	// The layers' axis, normalized, and turned around if FadeEnd < FadeStart, so that the upper
+	// layer is always past FadeEnd and the fade's width is positive
+	void LayerAxis(const CloudRegionSettings& s, double axis[3], double& start, double& end)
+	{
+		const double len = sqrt((double)s.fadeAxis[0] * s.fadeAxis[0] + (double)s.fadeAxis[1] * s.fadeAxis[1] +
+			(double)s.fadeAxis[2] * s.fadeAxis[2]);
+		for (int i = 0; i < 3; i++)
+			axis[i] = len > 1e-6 ? s.fadeAxis[i] / len : (i == 2 ? 1.0 : 0.0);
+		start = s.fadeStart;
+		end = s.fadeEnd;
+		if (end < start)
+		{
+			for (int i = 0; i < 3; i++)
+				axis[i] = -axis[i];
+			start = -start;
+			end = -end;
+		}
+	}
+
+	// The camera's altitude along the layers' axis, in meters (before any turning around)
+	double Altitude(const double axis[3], const int camPos[3])
+	{
+		return (camPos[0] * axis[0] + camPos[1] * axis[1] + camPos[2] * axis[2]) / 40.96;
 	}
 
 	void LoadSettings()
@@ -138,9 +192,14 @@ namespace
 		for (int i = 0; i < MAX_MISSION_REGIONS; i++)
 		{
 			ReadSettings(lines, i, all, s_regions[i]);
-			if (s_regions[i].enabled)
+			const CloudRegionSettings& s = s_regions[i];
+			if (s.enabled)
 				log_debug("[DBG] [CLOUDS] %s, region %d: size %0.0f m, coverage %0.2f, opacity %0.2f, range %0.0f m",
-					mission.c_str(), i, s_regions[i].size, s_regions[i].coverage, s_regions[i].opacity, s_regions[i].range);
+					mission.c_str(), i, s.size, s.coverage, s.opacity, s.range);
+			if (s.enabled && s.fade)
+				log_debug("[DBG] [CLOUDS] region %d layers: axis %0.3f, %0.3f, %0.3f, fade %0.0f..%0.0f m, upper coverage %0.2f, "
+					"upper opacity %0.2f", i, s.fadeAxis[0], s.fadeAxis[1], s.fadeAxis[2], s.fadeStart, s.fadeEnd,
+					s.upperCoverage, s.upperOpacity >= 0.0f ? s.upperOpacity : s.opacity);
 		}
 	}
 
@@ -344,6 +403,19 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 	cb.lightDist = 2.0f * s.size;
 	cb.phaseG = 0.85f * s.forwardScattering;
 	cb.dynamicLightStrength = s.dynamicLightStrength;
+
+	// The layers. The altitude is computed in double precision from the camera's real position
+	// (the drift moves the cloud shapes, not the layers).
+	double axis[3], start, end;
+	LayerAxis(s, axis, start, end);
+	for (int i = 0; i < 3; i++)
+		cb.fadeAxis[i] = (float)axis[i];
+	cb.fadeCamAlt = (float)(Altitude(axis, camPos) - start);
+	cb.fadeInvWidth = (float)(1.0 / max(end - start, 1.0));
+	cb.fadeEnabled = s.fade ? 1.0f : 0.0f;
+	cb.upperCoverage = s.fade ? s.upperCoverage : s.coverage;
+	cb.upperExtinction = s.fade && s.upperOpacity >= 0.0f ? (float)(-log(1.0 - s.upperOpacity) / 100.0) : cb.extinction;
+
 	cb.numLights = (float)n;
 	for (int i = 0; i < n; i++)
 	{
@@ -354,6 +426,18 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 		}
 		cb.lightDir[i][3] = cb.lightColor[i][3] = 0.0f;
 	}
+}
+
+double GetCloudsAltitude(int region, const int camPos[3])
+{
+	if (region < 0 || region >= MAX_MISSION_REGIONS)
+		return 0.0;
+	// Along FadeAxis as written (not turned around), so it compares with FadeStart and FadeEnd
+	CloudRegionSettings s = s_regions[region];
+	s.fadeStart = s.fadeEnd = 0.0f;
+	double axis[3], start, end;
+	LayerAxis(s, axis, start, end);
+	return Altitude(axis, camPos);
 }
 
 bool GetCloudsNoise(ID3D11Device* device, ID3D11ShaderResourceView** baseSRV,

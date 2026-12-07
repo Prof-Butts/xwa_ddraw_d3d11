@@ -579,6 +579,14 @@ typedef struct CloudsCBufferStruct {
 	// 480 bytes
 	float dynamicLightCloudStrength[MAX_CB_POINT_LIGHTS]; // Per dynamic light (LightPoint*): light_cloud_strength
 	// 544 bytes
+	float fadeAxis[3];         // The layers' "up" (FadeAxis), unit length, in XWA's world axes
+	float fadeCamAlt;          // m: the camera's altitude along fadeAxis minus FadeStart
+	// 560 bytes
+	float fadeInvWidth;        // 1 / (FadeEnd - FadeStart), 1/m
+	float upperCoverage;       // The coverage past FadeEnd
+	float upperExtinction;     // The extinction past FadeEnd (1/m)
+	float fadeEnabled;         // 1: the clouds change from the lower layer to the upper one along fadeAxis
+	// 576 bytes
 } CloudsCBuffer;
 
 // A light for the clouds: XWA's global lights, as the ships are lit (Clouds.cpp)

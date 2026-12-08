@@ -34,6 +34,7 @@
  *   AllRegionsSteps   = 48              ; Samples per ray (temporary: quality goes to SSAO.cfg later)
  *   AllRegionsLightSteps = 4            ; Samples toward the sun for the clouds' own shadows, 0..8 (0: none; temporary too)
  *   AllRegionsDownsample = 2            ; The clouds' resolution: 1 full, 2 half, 4 quarter (temporary too)
+ *   AllRegionsBlueNoise = 1             ; 1: blue noise for the samples' per-pixel offset; 0: the old pattern (temporary, to compare)
  */
 #include "common.h"
 #include "globals.h"
@@ -65,6 +66,7 @@ namespace
 		float steps = 48.0f;
 		float lightSteps = 4.0f;
 		int   downsample = 2;
+		bool  blueNoise = true;
 		// The two layers
 		bool  fade = false;
 		float fadeAxis[3] = { 0.0f, 0.0f, 1.0f };
@@ -80,6 +82,7 @@ namespace
 	constexpr int DETAIL_CELLS = 4;
 	constexpr int BASE_RES = 64;
 	constexpr int DETAIL_RES = 32;
+	constexpr int BLUE_NOISE_RES = 64;
 
 	CloudRegionSettings s_regions[MAX_MISSION_REGIONS];
 	int s_missionIndex = -2;
@@ -88,7 +91,7 @@ namespace
 	double s_driftOfs[3] = { 0.0, 0.0, 0.0 }; // m: how far the clouds have drifted
 	LARGE_INTEGER s_lastTime = {};
 
-	ComPtr<ID3D11ShaderResourceView> s_baseSRV, s_detailSRV;
+	ComPtr<ID3D11ShaderResourceView> s_baseSRV, s_detailSRV, s_blueNoiseSRV;
 	ComPtr<ID3D11SamplerState> s_sampler;
 	bool s_noiseFailed = false;
 
@@ -139,6 +142,7 @@ namespace
 		// 1, 2 or 4 (the nearest one below)
 		const int ds = (int)GetFloat(lines, region, "Downsample", (float)def.downsample);
 		s.downsample = ds >= 4 ? 4 : (ds >= 2 ? 2 : 1);
+		s.blueNoise = GetFloat(lines, region, "BlueNoise", def.blueNoise ? 1.0f : 0.0f) != 0.0f;
 
 		// The layers: on if FadeStart or FadeEnd is set, here or in AllRegions
 		s.fade = def.fade || !GetFileKeyValue(lines, Key(region, "FadeStart")).empty() ||
@@ -202,9 +206,9 @@ namespace
 			ReadSettings(lines, i, all, s_regions[i]);
 			const CloudRegionSettings& s = s_regions[i];
 			if (s.enabled)
-				log_debug("[DBG] [PROF] [CLOUDS] %s, region %d: Downsample %d (1/%d resolution), Steps %0.0f, LightSteps %0.0f; "
-					"size %0.0f m, coverage %0.2f, opacity %0.2f, range %0.0f m",
-					mission.c_str(), i, s.downsample, s.downsample, s.steps, s.lightSteps,
+				log_debug("[DBG] [PROF] [CLOUDS] %s, region %d: Downsample %d (1/%d resolution), Steps %0.0f, LightSteps %0.0f, "
+					"BlueNoise %d; size %0.0f m, coverage %0.2f, opacity %0.2f, range %0.0f m",
+					mission.c_str(), i, s.downsample, s.downsample, s.steps, s.lightSteps, (int)s.blueNoise,
 					s.size, s.coverage, s.opacity, s.range);
 			if (s.enabled && s.fade)
 				log_debug("[DBG] [PROF] [CLOUDS] region %d layers: axis %0.3f, %0.3f, %0.3f, fade %0.0f..%0.0f m, upper coverage %0.2f, "
@@ -326,6 +330,118 @@ namespace
 		return out;
 	}
 
+	// Blue noise (void and cluster, Ulichney 1993): a tileable n x n ranking of the pixels, 0..1,
+	// where every threshold gives evenly spread points with no clumps. As a per-pixel offset its
+	// noise is fine-grained (no low frequencies), so it looks smoother than white noise and
+	// blurs away better.
+	std::vector<uint16_t> MakeBlueNoise()
+	{
+		const int n = BLUE_NOISE_RES, count = n * n;
+		// The energy kernel: a toroidal Gaussian, by offset
+		const float sigma = 1.5f;
+		std::vector<float> kernel(count);
+		for (int y = 0; y < n; y++)
+			for (int x = 0; x < n; x++)
+			{
+				const int dx = min(x, n - x), dy = min(y, n - y);
+				kernel[y * n + x] = expf(-(dx * dx + dy * dy) / (2.0f * sigma * sigma));
+			}
+		std::vector<float> energy(count, 0.0f);
+		std::vector<uint8_t> on(count, 0);
+		auto toggle = [&](int p, float sign) {
+			const int px = p % n, py = p / n;
+			on[p] = sign > 0.0f ? 1 : 0;
+			for (int y = 0; y < n; y++)
+			{
+				int ky = y - py; if (ky < 0) ky += n;
+				const float* krow = &kernel[ky * n];
+				float* erow = &energy[y * n];
+				for (int x = 0; x < n; x++)
+				{
+					int kx = x - px; if (kx < 0) kx += n;
+					erow[x] += sign * krow[kx];
+				}
+			}
+		};
+		// The tightest cluster: the set pixel with the most energy; the largest void: the empty
+		// pixel with the least
+		auto tightestCluster = [&]() {
+			int best = -1;
+			for (int i = 0; i < count; i++)
+				if (on[i] && (best < 0 || energy[i] > energy[best])) best = i;
+			return best;
+		};
+		auto largestVoid = [&]() {
+			int best = -1;
+			for (int i = 0; i < count; i++)
+				if (!on[i] && (best < 0 || energy[i] < energy[best])) best = i;
+			return best;
+		};
+
+		// The initial pattern: 10% random points, then spread evenly by moving the tightest
+		// cluster's point into the largest void until it lands where it was
+		const int initial = count / 10;
+		uint32_t h = 0x9E3779B9u;
+		for (int placed = 0; placed < initial; )
+		{
+			h = Hash(h, placed, 7, 41);
+			const int p = (int)(h % (uint32_t)count);
+			if (!on[p]) { toggle(p, 1.0f); placed++; }
+		}
+		for (int iter = 0; iter < 4 * count; iter++)
+		{
+			const int c = tightestCluster();
+			toggle(c, -1.0f);
+			const int v = largestVoid();
+			toggle(v, 1.0f);
+			if (v == c)
+				break;
+		}
+		const std::vector<float> energy0 = energy;
+		const std::vector<uint8_t> on0 = on;
+
+		std::vector<int> rank(count, 0);
+		// Phase 1: rank the initial points, removing the tightest cluster first (highest rank)
+		for (int r = initial - 1; r >= 0; r--)
+		{
+			const int c = tightestCluster();
+			toggle(c, -1.0f);
+			rank[c] = r;
+		}
+		// Phase 2: from the initial pattern, fill the largest void, up to every pixel
+		energy = energy0;
+		on = on0;
+		for (int r = initial; r < count; r++)
+		{
+			const int v = largestVoid();
+			toggle(v, 1.0f);
+			rank[v] = r;
+		}
+		std::vector<uint16_t> out(count);
+		for (int i = 0; i < count; i++)
+			out[i] = (uint16_t)((rank[i] * 65535LL + (count - 1) / 2) / (count - 1));
+		return out;
+	}
+
+	bool CreateTexture2D(ID3D11Device* device, int n, const std::vector<uint16_t>& data, ComPtr<ID3D11ShaderResourceView>& srv)
+	{
+		D3D11_TEXTURE2D_DESC desc = {};
+		desc.Width = desc.Height = n;
+		desc.MipLevels = 1;
+		desc.ArraySize = 1;
+		desc.Format = DXGI_FORMAT_R16_UNORM;
+		desc.SampleDesc.Count = 1;
+		desc.Usage = D3D11_USAGE_IMMUTABLE;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		D3D11_SUBRESOURCE_DATA init = {};
+		init.pSysMem = data.data();
+		init.SysMemPitch = n * sizeof(uint16_t);
+		ComPtr<ID3D11Texture2D> tex;
+		if (FAILED(device->CreateTexture2D(&desc, &init, tex.GetAddressOf())))
+			return false;
+		return SUCCEEDED(device->CreateShaderResourceView(tex.Get(), nullptr, srv.GetAddressOf()));
+	}
+
 	bool CreateTexture3D(ID3D11Device* device, int n, const std::vector<uint8_t>& data, ComPtr<ID3D11ShaderResourceView>& srv)
 	{
 		D3D11_TEXTURE3D_DESC desc = {};
@@ -400,6 +516,7 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 	cb.cloudSteps = s.steps;
 	cb.marchScale = (float)s.downsample;
 	cb.marchOffset[0] = cb.marchOffset[1] = 0.0f;
+	cb.blueNoise = s.blueNoise ? 1.0f : 0.0f;
 	cb.coverage = s.coverage;
 	cb.softness = s.softness;
 	cb.detail = s.detail;
@@ -458,16 +575,18 @@ double GetCloudsAltitude(int region, const int camPos[3])
 }
 
 bool GetCloudsNoise(ID3D11Device* device, ID3D11ShaderResourceView** baseSRV,
-	ID3D11ShaderResourceView** detailSRV, ID3D11SamplerState** sampler)
+	ID3D11ShaderResourceView** detailSRV, ID3D11ShaderResourceView** blueNoiseSRV, ID3D11SamplerState** sampler)
 {
 	if (s_noiseFailed)
 		return false;
-	if (s_baseSRV == nullptr || s_detailSRV == nullptr || s_sampler == nullptr)
+	if (s_baseSRV == nullptr || s_detailSRV == nullptr || s_blueNoiseSRV == nullptr || s_sampler == nullptr)
 	{
-		LARGE_INTEGER t0, t1, freq;
+		LARGE_INTEGER t0, tb, t1, freq;
 		QueryPerformanceCounter(&t0);
-		const bool ok = CreateTexture3D(device, BASE_RES, MakeBaseNoise(), s_baseSRV) &&
+		bool ok = CreateTexture3D(device, BASE_RES, MakeBaseNoise(), s_baseSRV) &&
 			CreateTexture3D(device, DETAIL_RES, MakeDetailNoise(), s_detailSRV);
+		QueryPerformanceCounter(&tb);
+		ok = ok && CreateTexture2D(device, BLUE_NOISE_RES, MakeBlueNoise(), s_blueNoiseSRV);
 		D3D11_SAMPLER_DESC sd = {};
 		sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 		sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
@@ -481,11 +600,12 @@ bool GetCloudsNoise(ID3D11Device* device, ID3D11ShaderResourceView** baseSRV,
 		}
 		QueryPerformanceCounter(&t1);
 		QueryPerformanceFrequency(&freq);
-		log_debug("[DBG] [CLOUDS] Noise textures created in %0.1f ms",
-			1000.0 * (t1.QuadPart - t0.QuadPart) / freq.QuadPart);
+		log_debug("[DBG] [PROF] [CLOUDS] Noise textures created in %0.1f ms (blue noise: %0.1f ms)",
+			1000.0 * (t1.QuadPart - t0.QuadPart) / freq.QuadPart, 1000.0 * (t1.QuadPart - tb.QuadPart) / freq.QuadPart);
 	}
 	*baseSRV = s_baseSRV.Get();
 	*detailSRV = s_detailSRV.Get();
+	*blueNoiseSRV = s_blueNoiseSRV.Get();
 	*sampler = s_sampler.Get();
 	return true;
 }

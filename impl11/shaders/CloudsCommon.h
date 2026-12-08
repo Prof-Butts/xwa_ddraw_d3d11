@@ -27,6 +27,7 @@
 #include "CloudsCB.h"
 Texture3D texBase   : register(t1); // The base shape, equalized to 0..1
 Texture3D texDetail : register(t2); // The detail (Worley), 0..1
+Texture2D<float> texBlueNoise : register(t3); // 64 x 64 blue noise, 0..1, tiled over the screen
 SamplerState samWrap : register(s0); // Trilinear, wrap
 
 #include "WorldRayCommon.h"
@@ -329,7 +330,10 @@ float4 main(PixelShaderInput input) : SV_TARGET
 	// ignores the surfaces, so that the samples don't crowd in front of a ship and shift as it
 	// moves.
 	const float len = tStop - tStart;
-	const float jitter = InterleavedGradientNoise(input.pos.xy);
+	// The first sample's offset along the ray, per pixel. Blue noise spreads it evenly with no
+	// clumps, so the leftover noise is as fine-grained as it can be.
+	const float jitter = blueNoise > 0.5 ? texBlueNoise.Load(int3(int2(input.pos.xy) & 63, 0)) :
+		InterleavedGradientNoise(input.pos.xy);
 	const float fadeLen = max(range - rangeFadeStart, 1.0);
 	// The lighting is linear: the color is given in sRGB when the scene is tonemapped
 	const float3 albedo = tonemap > 0.5 ? SRGBToLinear(cloudColor) : cloudColor;

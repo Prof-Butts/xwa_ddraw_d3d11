@@ -591,7 +591,7 @@ typedef struct CloudsCBufferStruct {
 	// q * marchScale + marchOffset; the upscale pass brings it back (CloudsUpsampleCommon.h)
 	float marchScale;          // 1: full resolution, 2: half, 4: quarter
 	float marchOffset[2];      // Pixels, 0..marchScale - 1
-	float marchUnused;
+	float blueNoise;           // 1: the samples' per-pixel offset comes from the blue noise (t3)
 	// 592 bytes
 } CloudsCBuffer;
 

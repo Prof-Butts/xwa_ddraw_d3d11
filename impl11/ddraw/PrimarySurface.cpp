@@ -8748,10 +8748,11 @@ void PrimarySurface::RenderClouds()
 		return;
 	ID3D11PixelShader* ps = g_bUseSteamVR ? resources->_cloudsPS_VR.Get() : resources->_cloudsPS.Get();
 	ID3D11PixelShader* upsamplePS = g_bUseSteamVR ? resources->_cloudsUpsamplePS_VR.Get() : resources->_cloudsUpsamplePS.Get();
-	// The march's t1, t2: the noise
-	ID3D11ShaderResourceView* srvs[2] = { nullptr, nullptr };
+	// The march's t1, t2: the noise; t3: the blue noise
+	ID3D11ShaderResourceView* srvs[3] = { nullptr, nullptr, nullptr };
 	ID3D11SamplerState* sampler = nullptr;
-	if (ps == nullptr || upsamplePS == nullptr || !GetCloudsNoise(resources->_d3dDevice, &srvs[0], &srvs[1], &sampler))
+	if (ps == nullptr || upsamplePS == nullptr ||
+		!GetCloudsNoise(resources->_d3dDevice, &srvs[0], &srvs[1], &srvs[2], &sampler))
 		return;
 	const UINT scale = (UINT)GetCloudsDownsample(region);
 	const UINT lowWidth = (resources->_backbufferWidth + scale - 1) / scale;
@@ -8860,7 +8861,7 @@ void PrimarySurface::RenderClouds()
 	resources->InitPSConstantShadingSystem(resources->_shadingSysBuffer.GetAddressOf(), &g_ShadingSys_PSBuffer);
 	// The march, into the low-resolution buffer
 	resources->BeginAnnotatedEvent(L"CloudsMarch");
-	DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, srvs, 2, sampler,
+	DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, srvs, 3, sampler,
 		s_cloudsLowRes.rtv.Get(), lowWidth, lowHeight);
 	resources->EndAnnotatedEvent();
 	// The upscale. Premultiplied alpha: the clouds' light plus what they let through of the scene.

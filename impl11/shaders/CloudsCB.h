@@ -73,7 +73,7 @@ cbuffer ConstantBuffer : register(b13)
 	// screen pixel q * marchScale + marchOffset; the upscale (CloudsUpsampleCommon.h) brings it back
 	float  marchScale;     // 1: full resolution, 2: half, 4: quarter
 	float2 marchOffset;    // Pixels, 0..marchScale - 1
-	float  marchUnused;
+	float  blueNoise;      // 1: the samples' per-pixel offset comes from the blue noise (CloudsCommon.h)
 	// 592 bytes
 };
 

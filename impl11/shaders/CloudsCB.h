@@ -75,6 +75,20 @@ cbuffer ConstantBuffer : register(b13)
 	float2 marchOffset;    // Pixels, 0..marchScale - 1
 	float  blueNoise;      // 1: the samples' per-pixel offset comes from the blue noise (CloudsCommon.h)
 	// 592 bytes
+	// The temporal filter (CloudsTemporalCommon.h): the previous frame's camera and projection
+	matrix prevProjEye[2]; // VR: the eyes' projections (eye space, Z- forward -> clip space)
+	// 720 bytes
+	float4 reprojView[3];  // Rows: this frame's camera axes -> the previous frame's (xyz), and the translation (w, m)
+	// 768 bytes
+	float4 prevProj;       // Flat mode: the previous frame's proj, vpScale and viewport
+	float4 prevVpScale;
+	float4 prevViewport;
+	// 816 bytes
+	float  frameJitter;    // 0..1: added to the samples' per-pixel offsets, different every frame
+	float  historyWeight;  // How much of the history the temporal filter keeps (0: none)
+	float  historyValid;   // 1: the history holds the previous frame
+	float  temporalUnused;
+	// 832 bytes
 };
 
 struct PixelShaderInput

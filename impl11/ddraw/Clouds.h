@@ -29,6 +29,9 @@ double GetCloudsAltitude(int region, const int camPos[3]);
 // The region's march resolution divider (Downsample): 1, 2 or 4
 int GetCloudsDownsample(int region);
 
+// How far the clouds have drifted so far (m, XWA's world axes): the temporal filter follows them
+void GetCloudsDrift(double drift[3]);
+
 // The noise textures (t1: base, t2: detail, t3: the blue noise for the samples' offsets) and
 // their sampler (trilinear, wrap), created on first use. False if they couldn't be created.
 bool GetCloudsNoise(ID3D11Device* device, ID3D11ShaderResourceView** baseSRV,

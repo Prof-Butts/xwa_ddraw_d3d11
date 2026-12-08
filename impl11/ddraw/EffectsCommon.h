@@ -593,6 +593,20 @@ typedef struct CloudsCBufferStruct {
 	float marchOffset[2];      // Pixels, 0..marchScale - 1
 	float blueNoise;           // 1: the samples' per-pixel offset comes from the blue noise (t3)
 	// 592 bytes
+	// The temporal filter (CloudsTemporalCommon.h): the previous frame's camera and projection
+	float prevProjEye[2][16];  // VR: the eyes' projections (Matrix4 layout)
+	// 720 bytes
+	float reprojView[3][4];    // Rows: this frame's camera axes -> the previous frame's (xyz), and the translation (w, m)
+	// 768 bytes
+	float prevProj[4];         // Flat mode: the previous frame's proj, viewportScale and viewport
+	float prevViewportScale[4];
+	float prevViewport[4];
+	// 816 bytes
+	float frameJitter;         // 0..1: added to the samples' per-pixel offsets, different every frame
+	float historyWeight;       // How much of the history the temporal filter keeps (0: none)
+	float historyValid;        // 1: the history holds the previous frame
+	float temporalUnused;
+	// 832 bytes
 } CloudsCBuffer;
 
 // A light for the clouds: XWA's global lights, as the ships are lit (Clouds.cpp)

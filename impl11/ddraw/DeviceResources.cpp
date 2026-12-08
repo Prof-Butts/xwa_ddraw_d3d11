@@ -121,6 +121,8 @@
 #include "../Debug/CloudsVR.h"
 #include "../Debug/CloudsUpsample.h"
 #include "../Debug/CloudsUpsampleVR.h"
+#include "../Debug/CloudsTemporal.h"
+#include "../Debug/CloudsTemporalVR.h"
 #include "../Debug/GTAOBitmask.h"
 #include "../Debug/GTAOBitmaskVR.h"
 #include "../Debug/GIDenoise.h"
@@ -241,6 +243,8 @@
 #include "../Release/CloudsVR.h"
 #include "../Release/CloudsUpsample.h"
 #include "../Release/CloudsUpsampleVR.h"
+#include "../Release/CloudsTemporal.h"
+#include "../Release/CloudsTemporalVR.h"
 #include "../Release/GTAOBitmask.h"
 #include "../Release/GTAOBitmaskVR.h"
 #include "../Release/GIDenoise.h"
@@ -4746,6 +4750,12 @@ HRESULT DeviceResources::LoadMainResources()
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsUpsampleVR, sizeof(g_CloudsUpsampleVR), nullptr, &_cloudsUpsamplePS_VR)))
 		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsTemporal, sizeof(g_CloudsTemporal), nullptr, &_cloudsTemporalPS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsTemporalVR, sizeof(g_CloudsTemporalVR), nullptr, &_cloudsTemporalPS_VR)))
+		return hr;
 
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))
 		return hr;
@@ -5311,6 +5321,12 @@ HRESULT DeviceResources::LoadResources()
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsUpsampleVR, sizeof(g_CloudsUpsampleVR), nullptr, &_cloudsUpsamplePS_VR)))
 		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsTemporal, sizeof(g_CloudsTemporal), nullptr, &_cloudsTemporalPS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsTemporalVR, sizeof(g_CloudsTemporalVR), nullptr, &_cloudsTemporalPS_VR)))
+		return hr;
 
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))
 		return hr;
@@ -5651,8 +5667,8 @@ HRESULT DeviceResources::LoadResources()
 		return hr;
 
 	// Volumetric clouds
-	constantBufferDesc.ByteWidth = 592;
-	static_assert(sizeof(CloudsCBuffer) == 592, "sizeof(CloudsCBuffer) must be 592");
+	constantBufferDesc.ByteWidth = 832;
+	static_assert(sizeof(CloudsCBuffer) == 832, "sizeof(CloudsCBuffer) must be 832");
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_cloudsConstantBuffer)))
 		return hr;
 

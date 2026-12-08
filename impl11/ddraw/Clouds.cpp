@@ -35,6 +35,8 @@
  *   AllRegionsLightSteps = 4            ; Samples toward the sun for the clouds' own shadows, 0..8 (0: none; temporary too)
  *   AllRegionsDownsample = 2            ; The clouds' resolution: 1 full, 2 half, 4 quarter (temporary too)
  *   AllRegionsBlueNoise = 1             ; 1: blue noise for the samples' per-pixel offset; 0: the old pattern (temporary, to compare)
+ *   AllRegionsTemporal = 1              ; 1: average the frames (removes the grain); 0: off (temporary, to compare)
+ *   AllRegionsTemporalWeight = 0.9      ; 0..0.98: how much of the previous frames is kept (more: smoother, slower to react)
  */
 #include "common.h"
 #include "globals.h"
@@ -67,6 +69,8 @@ namespace
 		float lightSteps = 4.0f;
 		int   downsample = 2;
 		bool  blueNoise = true;
+		bool  temporal = true;
+		float temporalWeight = 0.9f;
 		// The two layers
 		bool  fade = false;
 		float fadeAxis[3] = { 0.0f, 0.0f, 1.0f };
@@ -143,6 +147,8 @@ namespace
 		const int ds = (int)GetFloat(lines, region, "Downsample", (float)def.downsample);
 		s.downsample = ds >= 4 ? 4 : (ds >= 2 ? 2 : 1);
 		s.blueNoise = GetFloat(lines, region, "BlueNoise", def.blueNoise ? 1.0f : 0.0f) != 0.0f;
+		s.temporal = GetFloat(lines, region, "Temporal", def.temporal ? 1.0f : 0.0f) != 0.0f;
+		s.temporalWeight = min(max(GetFloat(lines, region, "TemporalWeight", def.temporalWeight), 0.0f), 0.98f);
 
 		// The layers: on if FadeStart or FadeEnd is set, here or in AllRegions
 		s.fade = def.fade || !GetFileKeyValue(lines, Key(region, "FadeStart")).empty() ||
@@ -207,8 +213,9 @@ namespace
 			const CloudRegionSettings& s = s_regions[i];
 			if (s.enabled)
 				log_debug("[DBG] [PROF] [CLOUDS] %s, region %d: Downsample %d (1/%d resolution), Steps %0.0f, LightSteps %0.0f, "
-					"BlueNoise %d; size %0.0f m, coverage %0.2f, opacity %0.2f, range %0.0f m",
+					"BlueNoise %d, Temporal %d (weight %0.2f); size %0.0f m, coverage %0.2f, opacity %0.2f, range %0.0f m",
 					mission.c_str(), i, s.downsample, s.downsample, s.steps, s.lightSteps, (int)s.blueNoise,
+					(int)s.temporal, s.temporalWeight,
 					s.size, s.coverage, s.opacity, s.range);
 			if (s.enabled && s.fade)
 				log_debug("[DBG] [PROF] [CLOUDS] region %d layers: axis %0.3f, %0.3f, %0.3f, fade %0.0f..%0.0f m, upper coverage %0.2f, "
@@ -517,6 +524,7 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 	cb.marchScale = (float)s.downsample;
 	cb.marchOffset[0] = cb.marchOffset[1] = 0.0f;
 	cb.blueNoise = s.blueNoise ? 1.0f : 0.0f;
+	cb.historyWeight = s.temporal ? s.temporalWeight : 0.0f;
 	cb.coverage = s.coverage;
 	cb.softness = s.softness;
 	cb.detail = s.detail;
@@ -555,6 +563,12 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 		}
 		cb.lightDir[i][3] = cb.lightColor[i][3] = 0.0f;
 	}
+}
+
+void GetCloudsDrift(double drift[3])
+{
+	for (int i = 0; i < 3; i++)
+		drift[i] = s_driftOfs[i];
 }
 
 int GetCloudsDownsample(int region)

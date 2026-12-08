@@ -264,7 +264,23 @@ float3 DynamicLightsOverStep(uint mask, float3 dirNeg, float t0, float t1, float
 
 #define CLOUDS_MAX_STEPS 128
 
-float4 main(PixelShaderInput input) : SV_TARGET
+struct CloudsOutput
+{
+	float4 color : SV_TARGET0; // Premultiplied color, alpha = coverage
+	// For the temporal filter, in m: x = the cloud's depth along the ray (where its light comes
+	// from), y = where the march stopped (the nearest surface, or the range)
+	float2 depth : SV_TARGET1;
+};
+
+CloudsOutput NoClouds(float surface)
+{
+	CloudsOutput o;
+	o.color = 0.0;
+	o.depth = surface;
+	return o;
+}
+
+CloudsOutput main(PixelShaderInput input)
 {
 #ifdef INSTANCED_RENDERING
 	const uint viewId = input.viewId;
@@ -275,7 +291,7 @@ float4 main(PixelShaderInput input) : SV_TARGET
 	const int2 px = MarchPixel(int2(input.pos.xy));
 	const float2 fpx = px + 0.5;
 	if (OutsideSceneViewport(fpx))
-		return float4(0.0, 0.0, 0.0, 0.0);
+		return NoClouds(range);
 	// The view ray in the camera's axes and in the world's
 	const float3 dv = ViewRay(fpx, viewId);
 	const float3 d = float3(dot(viewToWorld[0].xyz, dv), dot(viewToWorld[1].xyz, dv), dot(viewToWorld[2].xyz, dv));
@@ -284,6 +300,7 @@ float4 main(PixelShaderInput input) : SV_TARGET
 
 	// The nearest surface along this pixel ends the march
 	float tEnd = SurfaceDistance(px, viewId);
+	const float tSurface = tEnd;
 
 	// The layers: when one of them is empty (coverage 0), only the part of the ray on the other
 	// side of the plane can have clouds. The samples are spread over that part [tStart, tStop],
@@ -320,7 +337,7 @@ float4 main(PixelShaderInput input) : SV_TARGET
 	// The march ends at the layers' end or at the nearest surface
 	tEnd = min(tEnd, tStop);
 	if (tStart >= tEnd)
-		return float4(0.0, 0.0, 0.0, 0.0);
+		return NoClouds(tSurface);
 
 	// The dynamic lights this pixel's ray passes through
 	const uint lightMask = (num_lasers > 0 && dynamicLightStrength > 0.0) ? DynamicLightMask(dvNeg, tEnd) : 0;
@@ -332,14 +349,17 @@ float4 main(PixelShaderInput input) : SV_TARGET
 	const float len = tStop - tStart;
 	// The first sample's offset along the ray, per pixel. Blue noise spreads it evenly with no
 	// clumps, so the leftover noise is as fine-grained as it can be.
-	const float jitter = blueNoise > 0.5 ? texBlueNoise.Load(int3(int2(input.pos.xy) & 63, 0)) :
-		InterleavedGradientNoise(input.pos.xy);
+	// With the temporal filter, the offsets move by the golden ratio every frame (frameJitter),
+	// so the frames sample different points along the ray and their average converges.
+	const float jitter = frac((blueNoise > 0.5 ? texBlueNoise.Load(int3(int2(input.pos.xy) & 63, 0)) :
+		InterleavedGradientNoise(input.pos.xy)) + frameJitter);
 	const float fadeLen = max(range - rangeFadeStart, 1.0);
 	// The lighting is linear: the color is given in sRGB when the scene is tonemapped
 	const float3 albedo = tonemap > 0.5 ? SRGBToLinear(cloudColor) : cloudColor;
 	float T = 1.0;        // The transmittance so far
 	float3 L = 0.0;       // The light scattered toward the camera so far
 	float tPrev = tStart;
+	float depthW = 0.0, depthSum = 0.0; // The cloud's depth: t weighted by each step's contribution
 	[loop]
 	for (int i = 0; i < CLOUDS_MAX_STEPS; i++)
 	{
@@ -366,6 +386,8 @@ float4 main(PixelShaderInput input) : SV_TARGET
 				if (lightMask != 0)
 					scattered += sigma * DynamicLightsOverStep(lightMask, dvNeg, t0, t, sigma);
 				L += T * albedo * scattered;
+				depthW += T * a;
+				depthSum += T * a * t;
 				T *= 1.0 - a;
 				if (T < 0.01)
 					break;
@@ -383,5 +405,8 @@ float4 main(PixelShaderInput input) : SV_TARGET
 		const float3 c = result.rgb / result.a;
 		result.rgb = LinearToSRGB(ACESFitted(exposure * c)) * result.a;
 	}
-	return result;
+	CloudsOutput o;
+	o.color = result;
+	o.depth = float2(depthW > 1e-4 ? depthSum / depthW : tSurface, tSurface);
+	return o;
 }

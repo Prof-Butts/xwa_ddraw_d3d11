@@ -8514,13 +8514,15 @@ template<class CB> static bool FillWorldRayCB(CB& cb, DeviceResources* resources
  * Draws a full-screen world-space pass (its constant buffer must already be bound), with the
  * positions in t0, the given SRVs in t1..., and the given sampler in s0. By default it draws into
  * the offscreen buffer: srcBlend/destBlend apply to the colors, and the alpha channel is left
- * alone. With a target (rtv, its size), it writes all four channels there without blending
- * (srcBlend/destBlend are ignored). resolvePositions = false reuses the positions that a previous
- * pass resolved this frame. The caller saves and restores the context.
+ * alone. With a target (rtv, its size, and optionally a second one of the same size, rtv2), it
+ * writes all the channels there without blending (srcBlend/destBlend are ignored).
+ * resolvePositions = false reuses the positions that a previous pass resolved this frame. The
+ * caller saves and restores the context.
  */
 static void DrawWorldRayPass(DeviceResources* resources, ID3D11PixelShader* ps, D3D11_BLEND srcBlend,
 	D3D11_BLEND destBlend, ID3D11ShaderResourceView* const* extraSRVs, int numExtraSRVs, ID3D11SamplerState* sampler,
-	ID3D11RenderTargetView* rtv = nullptr, UINT rtvWidth = 0, UINT rtvHeight = 0, bool resolvePositions = true)
+	ID3D11RenderTargetView* rtv = nullptr, UINT rtvWidth = 0, UINT rtvHeight = 0, bool resolvePositions = true,
+	ID3D11RenderTargetView* rtv2 = nullptr)
 {
 	auto& context = resources->_d3dDeviceContext;
 
@@ -8583,12 +8585,12 @@ static void DrawWorldRayPass(DeviceResources* resources, ID3D11PixelShader* ps, 
 	viewport.MaxDepth = D3D11_MAX_DEPTH;
 	resources->InitViewport(&viewport);
 
-	ID3D11RenderTargetView* rtvs[1] = { rtv != nullptr ? rtv : resources->_renderTargetView.Get() };
-	context->OMSetRenderTargets(1, rtvs, NULL);
-	ID3D11ShaderResourceView* srvs[4] = { resources->_depthBufSRV.Get(), NULL, NULL, NULL };
-	for (int i = 0; i < numExtraSRVs && i < 3; i++)
+	ID3D11RenderTargetView* rtvs[2] = { rtv != nullptr ? rtv : resources->_renderTargetView.Get(), rtv2 };
+	context->OMSetRenderTargets(rtv != nullptr && rtv2 != nullptr ? 2 : 1, rtvs, NULL);
+	ID3D11ShaderResourceView* srvs[5] = { resources->_depthBufSRV.Get(), NULL, NULL, NULL, NULL };
+	for (int i = 0; i < numExtraSRVs && i < 4; i++)
 		srvs[1 + i] = extraSRVs[i];
-	const int numSRVs = 1 + min(numExtraSRVs, 3);
+	const int numSRVs = 1 + min(numExtraSRVs, 4);
 	context->PSSetShaderResources(0, numSRVs, srvs);
 	if (sampler != nullptr)
 		context->PSSetSamplers(0, 1, &sampler);
@@ -8596,7 +8598,7 @@ static void DrawWorldRayPass(DeviceResources* resources, ID3D11PixelShader* ps, 
 		context->DrawInstanced(6, 2, 0, 0);
 	else
 		context->Draw(6, 0);
-	ID3D11ShaderResourceView* nullSRVs[4] = { NULL, NULL, NULL, NULL };
+	ID3D11ShaderResourceView* nullSRVs[5] = { NULL, NULL, NULL, NULL, NULL };
 	context->PSSetShaderResources(0, numSRVs, nullSRVs);
 }
 
@@ -8655,54 +8657,47 @@ void PrimarySurface::RenderFogGridTest()
 }
 
 /*
- * The clouds' march result (CloudsCommon.h), at 1 / Downsample of the screen's size (rounded up),
- * an array of two in SteamVR: premultiplied color, alpha = coverage. Created on first use and
- * again when the size changes.
+ * The clouds' low-resolution buffers, at 1 / Downsample of the screen's size (rounded up), arrays
+ * of two in SteamVR: the march's result (premultiplied color, alpha = coverage), its depths (m:
+ * the cloud's, and where it stopped), and the temporal filter's history. The depths and the
+ * history are ping-pong: the temporal filter reads the previous frame's. Created on first use
+ * and again when the size changes.
  */
-static struct CloudsLowResBuffer
+struct CloudsLowResTarget
 {
 	ComPtr<ID3D11Texture2D> tex;
 	ComPtr<ID3D11RenderTargetView> rtv;
 	ComPtr<ID3D11ShaderResourceView> srv;
+};
+
+static struct CloudsLowResBuffers
+{
+	CloudsLowResTarget color, depth[2], history[2];
 	UINT width = 0, height = 0;
 	bool vr = false;
 	bool failed = false;
+	int generation = 0; // Changes when the buffers are recreated: the history starts over
 } s_cloudsLowRes;
 
-static bool GetCloudsLowResBuffer(DeviceResources* resources, UINT width, UINT height)
+static bool CreateCloudsLowResTarget(DeviceResources* resources, UINT width, UINT height, DXGI_FORMAT format,
+	CloudsLowResTarget& t)
 {
-	CloudsLowResBuffer& b = s_cloudsLowRes;
-	if (b.tex != nullptr && b.width == width && b.height == height && b.vr == g_bUseSteamVR)
-		return true;
-	if (b.failed && b.width == width && b.height == height && b.vr == g_bUseSteamVR)
-		return false;
-	b.tex.Release();
-	b.rtv.Release();
-	b.srv.Release();
-	b.width = width;
-	b.height = height;
-	b.vr = g_bUseSteamVR;
-	b.failed = true;
-
 	const UINT slices = g_bUseSteamVR ? 2 : 1;
 	D3D11_TEXTURE2D_DESC desc = {};
 	desc.Width = width;
 	desc.Height = height;
 	desc.MipLevels = 1;
 	desc.ArraySize = slices;
-	desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	desc.Format = format;
 	desc.SampleDesc.Count = 1;
 	desc.Usage = D3D11_USAGE_DEFAULT;
 	desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 	auto& device = resources->_d3dDevice;
-	if (FAILED(device->CreateTexture2D(&desc, nullptr, b.tex.GetAddressOf())))
-	{
-		log_debug("[DBG] [CLOUDS] Could not create the %ux%u march buffer", width, height);
+	if (FAILED(device->CreateTexture2D(&desc, nullptr, t.tex.GetAddressOf())))
 		return false;
-	}
 	D3D11_RENDER_TARGET_VIEW_DESC rtvDesc = {};
 	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
-	rtvDesc.Format = srvDesc.Format = desc.Format;
+	rtvDesc.Format = srvDesc.Format = format;
 	if (g_bUseSteamVR)
 	{
 		rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
@@ -8717,19 +8712,141 @@ static bool GetCloudsLowResBuffer(DeviceResources* resources, UINT width, UINT h
 		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 		srvDesc.Texture2D.MipLevels = 1;
 	}
-	if (FAILED(device->CreateRenderTargetView(b.tex.Get(), &rtvDesc, b.rtv.GetAddressOf())) ||
-		FAILED(device->CreateShaderResourceView(b.tex.Get(), &srvDesc, b.srv.GetAddressOf())))
+	return SUCCEEDED(device->CreateRenderTargetView(t.tex.Get(), &rtvDesc, t.rtv.GetAddressOf())) &&
+		SUCCEEDED(device->CreateShaderResourceView(t.tex.Get(), &srvDesc, t.srv.GetAddressOf()));
+}
+
+static void ReleaseCloudsLowResTarget(CloudsLowResTarget& t)
+{
+	t.tex.Release();
+	t.rtv.Release();
+	t.srv.Release();
+}
+
+static bool GetCloudsLowResBuffers(DeviceResources* resources, UINT width, UINT height)
+{
+	CloudsLowResBuffers& b = s_cloudsLowRes;
+	const bool sameSize = b.width == width && b.height == height && b.vr == g_bUseSteamVR;
+	if (sameSize && b.color.tex != nullptr)
+		return true;
+	if (sameSize && b.failed)
+		return false;
+	ReleaseCloudsLowResTarget(b.color);
+	ReleaseCloudsLowResTarget(b.depth[0]);
+	ReleaseCloudsLowResTarget(b.depth[1]);
+	ReleaseCloudsLowResTarget(b.history[0]);
+	ReleaseCloudsLowResTarget(b.history[1]);
+	b.width = width;
+	b.height = height;
+	b.vr = g_bUseSteamVR;
+	b.generation++;
+	b.failed = !(CreateCloudsLowResTarget(resources, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, b.color) &&
+		CreateCloudsLowResTarget(resources, width, height, DXGI_FORMAT_R32G32_FLOAT, b.depth[0]) &&
+		CreateCloudsLowResTarget(resources, width, height, DXGI_FORMAT_R32G32_FLOAT, b.depth[1]) &&
+		CreateCloudsLowResTarget(resources, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, b.history[0]) &&
+		CreateCloudsLowResTarget(resources, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, b.history[1]));
+	if (b.failed)
 	{
-		log_debug("[DBG] [CLOUDS] Could not create the march buffer's views");
-		b.tex.Release();
-		b.rtv.Release();
-		b.srv.Release();
+		log_debug("[DBG] [PROF] [CLOUDS] Could not create the %ux%u low-resolution buffers", width, height);
+		ReleaseCloudsLowResTarget(b.color);
+		ReleaseCloudsLowResTarget(b.depth[0]);
+		ReleaseCloudsLowResTarget(b.depth[1]);
+		ReleaseCloudsLowResTarget(b.history[0]);
+		ReleaseCloudsLowResTarget(b.history[1]);
 		return false;
 	}
-	b.failed = false;
 	log_debug("[DBG] [PROF] [CLOUDS] March buffer: %ux%u%s (screen %ux%u)", width, height, g_bUseSteamVR ? " x 2" : "",
 		resources->_backbufferWidth, resources->_backbufferHeight);
 	return true;
+}
+
+/*
+ * The temporal filter's memory of the previous frame: its camera (position, axes, projection),
+ * the clouds' drift, and which history buffer holds its result
+ */
+static struct CloudsTemporalState
+{
+	bool valid = false;
+	int frame = -1000;
+	int region = -1;
+	int generation = -1;
+	int camPos[3] = {};
+	double drift[3] = {};
+	float viewToWorld[3][4] = {};
+	float projEye[2][16] = {};
+	float proj[4] = {}, viewportScale[4] = {}, viewport[4] = {};
+	int history = 0; // The buffer that holds the last result
+} s_cloudsTemporal;
+
+/*
+ * The temporal filter's fields of the clouds' constant buffer: the per-frame offset, and the
+ * reprojection from this frame's camera to the previous frame's. The history is used only if it
+ * holds the previous frame, of the same region and buffers, and the camera didn't jump.
+ */
+static void FillCloudsTemporalCB(CloudsCBuffer& cb, int region, const int camPos[3])
+{
+	CloudsTemporalState& s = s_cloudsTemporal;
+	// The golden ratio's fraction: the offsets cover 0..1 evenly over the frames
+	cb.frameJitter = cb.historyWeight > 0.0f ? (float)fmod(g_iPresentCounter * 0.6180339887498949, 1.0) : 0.0f;
+
+	double drift[3];
+	GetCloudsDrift(drift);
+	// The camera's motion (m), minus the drift: a cloud seen now was drift - s.drift behind
+	double move[3];
+	double moveLen2 = 0.0;
+	for (int i = 0; i < 3; i++)
+	{
+		move[i] = (camPos[i] - s.camPos[i]) / 40.96 - (drift[i] - s.drift[i]);
+		moveLen2 += move[i] * move[i];
+	}
+	const bool valid = s.valid && s.frame == g_iPresentCounter - 1 && s.region == region &&
+		s.generation == s_cloudsLowRes.generation && moveLen2 < 500.0 * 500.0;
+	cb.historyValid = valid ? 1.0f : 0.0f;
+
+	// This frame's camera axes -> the previous frame's: R_prev^T * R_cur, and the motion in the
+	// previous axes. viewToWorld[r][c] is row r, column c of R (camera axes -> world).
+	for (int r = 0; r < 3; r++)
+	{
+		for (int c = 0; c < 3; c++)
+		{
+			float sum = 0.0f;
+			for (int k = 0; k < 3; k++)
+				sum += s.viewToWorld[k][r] * cb.viewToWorld[k][c];
+			cb.reprojView[r][c] = sum;
+		}
+		double t = 0.0;
+		for (int k = 0; k < 3; k++)
+			t += s.viewToWorld[k][r] * move[k];
+		cb.reprojView[r][3] = (float)t;
+	}
+	memcpy(cb.prevProjEye, s.projEye, sizeof(cb.prevProjEye));
+	memcpy(cb.prevProj, s.proj, sizeof(cb.prevProj));
+	memcpy(cb.prevViewportScale, s.viewportScale, sizeof(cb.prevViewportScale));
+	memcpy(cb.prevViewport, s.viewport, sizeof(cb.prevViewport));
+
+	// This frame becomes the previous one
+	s.valid = true;
+	s.frame = g_iPresentCounter;
+	s.region = region;
+	s.generation = s_cloudsLowRes.generation;
+	for (int i = 0; i < 3; i++)
+	{
+		s.camPos[i] = camPos[i];
+		s.drift[i] = drift[i];
+	}
+	memcpy(s.viewToWorld, cb.viewToWorld, sizeof(s.viewToWorld));
+	for (int eye = 0; eye < 2; eye++)
+	{
+		Matrix4 projEye(cb.invProjEye[eye]);
+		projEye.invert();
+		memcpy(s.projEye[eye], projEye.get(), 16 * sizeof(float));
+	}
+	memcpy(s.proj, cb.proj, sizeof(s.proj));
+	memcpy(s.viewportScale, cb.viewportScale, sizeof(s.viewportScale));
+	memcpy(s.viewport, cb.viewport, sizeof(s.viewport));
+	// Without the filter, the history isn't written: it can't be used when the filter comes back
+	if (cb.historyWeight <= 0.0f)
+		s.valid = false;
 }
 
 /*
@@ -8748,16 +8865,17 @@ void PrimarySurface::RenderClouds()
 		return;
 	ID3D11PixelShader* ps = g_bUseSteamVR ? resources->_cloudsPS_VR.Get() : resources->_cloudsPS.Get();
 	ID3D11PixelShader* upsamplePS = g_bUseSteamVR ? resources->_cloudsUpsamplePS_VR.Get() : resources->_cloudsUpsamplePS.Get();
+	ID3D11PixelShader* temporalPS = g_bUseSteamVR ? resources->_cloudsTemporalPS_VR.Get() : resources->_cloudsTemporalPS.Get();
 	// The march's t1, t2: the noise; t3: the blue noise
 	ID3D11ShaderResourceView* srvs[3] = { nullptr, nullptr, nullptr };
 	ID3D11SamplerState* sampler = nullptr;
-	if (ps == nullptr || upsamplePS == nullptr ||
+	if (ps == nullptr || upsamplePS == nullptr || temporalPS == nullptr ||
 		!GetCloudsNoise(resources->_d3dDevice, &srvs[0], &srvs[1], &srvs[2], &sampler))
 		return;
 	const UINT scale = (UINT)GetCloudsDownsample(region);
 	const UINT lowWidth = (resources->_backbufferWidth + scale - 1) / scale;
 	const UINT lowHeight = (resources->_backbufferHeight + scale - 1) / scale;
-	if (!GetCloudsLowResBuffer(resources, lowWidth, lowHeight))
+	if (!GetCloudsLowResBuffers(resources, lowWidth, lowHeight))
 		return;
 	CloudsCBuffer cb = {};
 	if (!FillWorldRayCB(cb, resources))
@@ -8801,6 +8919,8 @@ void PrimarySurface::RenderClouds()
 		g_ShadingSys_PSBuffer.ambient * g_ShadingSys_PSBuffer.ambient_tint[2],
 	};
 	FillCloudsCB(cb, region, pos, lights, min(numLights, 4), sceneAmbient);
+	FillCloudsTemporalCB(cb, region, pos);
+	const bool bTemporal = cb.historyWeight > 0.0f;
 	// The new PBR shading leaves the scene exposed, tonemapped and in sRGB, so the clouds' light
 	// gets the same treatment. The other modes don't tonemap: the clouds' colors are used as they are.
 	cb.tonemap = IsPBRShadingV2Active() ? 1.0f : 0.0f;
@@ -8849,8 +8969,17 @@ void PrimarySurface::RenderClouds()
 	// (RenderExternalHUD()).
 	const bool bReticleInScene = !g_bEnableVR && !g_bExternalHUDEnabled && g_bAOEnabled;
 	cb.reticleInScene = bReticleInScene ? 1.0f : 0.0f;
-	// The upscale's t1: the march's result; t3 (flat mode): the reticle
-	ID3D11ShaderResourceView* upsampleSRVs[3] = { s_cloudsLowRes.srv.Get(), nullptr,
+	// The temporal filter reads the previous result from one history buffer and writes the new
+	// one into the other. The upscale reads the new one (or the march's, without the filter).
+	const int prevHistory = s_cloudsTemporal.history;
+	const int nextHistory = 1 - prevHistory;
+	// The march writes its depths into the same index, and the filter compares them with the
+	// previous frame's (where the march stopped), to drop the history where a ship moved.
+	ID3D11ShaderResourceView* temporalSRVs[4] = { s_cloudsLowRes.color.srv.Get(), s_cloudsLowRes.depth[nextHistory].srv.Get(),
+		s_cloudsLowRes.history[prevHistory].srv.Get(), s_cloudsLowRes.depth[prevHistory].srv.Get() };
+	// The upscale's t1: the clouds; t3 (flat mode): the reticle
+	ID3D11ShaderResourceView* upsampleSRVs[3] = {
+		bTemporal ? s_cloudsLowRes.history[nextHistory].srv.Get() : s_cloudsLowRes.color.srv.Get(), nullptr,
 		bReticleInScene ? resources->_ReticleSRV.Get() : nullptr };
 
 	resources->BeginAnnotatedEvent(L"RenderClouds");
@@ -8859,11 +8988,20 @@ void PrimarySurface::RenderClouds()
 	// b4: the shading system's lights. The clouds read the lasers', explosions' and light
 	// emitters' lights from it (LightPoint*, num_lasers), as the lighting pass does.
 	resources->InitPSConstantShadingSystem(resources->_shadingSysBuffer.GetAddressOf(), &g_ShadingSys_PSBuffer);
-	// The march, into the low-resolution buffer
+	// The march, into the low-resolution buffers: the color and the cloud's depth
 	resources->BeginAnnotatedEvent(L"CloudsMarch");
 	DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, srvs, 3, sampler,
-		s_cloudsLowRes.rtv.Get(), lowWidth, lowHeight);
+		s_cloudsLowRes.color.rtv.Get(), lowWidth, lowHeight, true, s_cloudsLowRes.depth[nextHistory].rtv.Get());
 	resources->EndAnnotatedEvent();
+	// The temporal filter, at the same resolution
+	if (bTemporal)
+	{
+		resources->BeginAnnotatedEvent(L"CloudsTemporal");
+		DrawWorldRayPass(resources, temporalPS, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, temporalSRVs, 4, sampler,
+			s_cloudsLowRes.history[nextHistory].rtv.Get(), lowWidth, lowHeight, false);
+		resources->EndAnnotatedEvent();
+		s_cloudsTemporal.history = nextHistory;
+	}
 	// The upscale. Premultiplied alpha: the clouds' light plus what they let through of the scene.
 	resources->BeginAnnotatedEvent(L"CloudsUpsample");
 	DrawWorldRayPass(resources, upsamplePS, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, upsampleSRVs,

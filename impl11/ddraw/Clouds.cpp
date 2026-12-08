@@ -33,6 +33,7 @@
  *
  *   AllRegionsSteps   = 48              ; Samples per ray (temporary: quality goes to SSAO.cfg later)
  *   AllRegionsLightSteps = 4            ; Samples toward the sun for the clouds' own shadows, 0..8 (0: none; temporary too)
+ *   AllRegionsDownsample = 2            ; The clouds' resolution: 1 full, 2 half, 4 quarter (temporary too)
  */
 #include "common.h"
 #include "globals.h"
@@ -63,6 +64,7 @@ namespace
 		float drift[3] = { 0.0f, 0.0f, 0.0f };
 		float steps = 48.0f;
 		float lightSteps = 4.0f;
+		int   downsample = 2;
 		// The two layers
 		bool  fade = false;
 		float fadeAxis[3] = { 0.0f, 0.0f, 1.0f };
@@ -134,6 +136,9 @@ namespace
 		GetVec3(lines, region, "Drift", s.drift);
 		s.steps      = min(max(GetFloat(lines, region, "Steps", def.steps), 4.0f), 128.0f);
 		s.lightSteps = min(max(GetFloat(lines, region, "LightSteps", def.lightSteps), 0.0f), 8.0f);
+		// 1, 2 or 4 (the nearest one below)
+		const int ds = (int)GetFloat(lines, region, "Downsample", (float)def.downsample);
+		s.downsample = ds >= 4 ? 4 : (ds >= 2 ? 2 : 1);
 
 		// The layers: on if FadeStart or FadeEnd is set, here or in AllRegions
 		s.fade = def.fade || !GetFileKeyValue(lines, Key(region, "FadeStart")).empty() ||
@@ -185,7 +190,10 @@ namespace
 		mission = mission.substr(0, dot) + ".ini";
 		const auto lines = GetFileLines(mission, "Clouds");
 		if (lines.size() == 0)
+		{
+			log_debug("[DBG] [PROF] [CLOUDS] %s: no [Clouds] section", mission.c_str());
 			return;
+		}
 
 		CloudRegionSettings all;
 		ReadSettings(lines, -1, CloudRegionSettings(), all);
@@ -194,10 +202,12 @@ namespace
 			ReadSettings(lines, i, all, s_regions[i]);
 			const CloudRegionSettings& s = s_regions[i];
 			if (s.enabled)
-				log_debug("[DBG] [CLOUDS] %s, region %d: size %0.0f m, coverage %0.2f, opacity %0.2f, range %0.0f m",
-					mission.c_str(), i, s.size, s.coverage, s.opacity, s.range);
+				log_debug("[DBG] [PROF] [CLOUDS] %s, region %d: Downsample %d (1/%d resolution), Steps %0.0f, LightSteps %0.0f; "
+					"size %0.0f m, coverage %0.2f, opacity %0.2f, range %0.0f m",
+					mission.c_str(), i, s.downsample, s.downsample, s.steps, s.lightSteps,
+					s.size, s.coverage, s.opacity, s.range);
 			if (s.enabled && s.fade)
-				log_debug("[DBG] [CLOUDS] region %d layers: axis %0.3f, %0.3f, %0.3f, fade %0.0f..%0.0f m, upper coverage %0.2f, "
+				log_debug("[DBG] [PROF] [CLOUDS] region %d layers: axis %0.3f, %0.3f, %0.3f, fade %0.0f..%0.0f m, upper coverage %0.2f, "
 					"upper opacity %0.2f", i, s.fadeAxis[0], s.fadeAxis[1], s.fadeAxis[2], s.fadeStart, s.fadeEnd,
 					s.upperCoverage, s.upperOpacity >= 0.0f ? s.upperOpacity : s.opacity);
 		}
@@ -388,6 +398,8 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 	cb.baseInvTile = (float)(1.0 / baseTile);
 	cb.detailInvTile = (float)(1.0 / detailTile);
 	cb.cloudSteps = s.steps;
+	cb.marchScale = (float)s.downsample;
+	cb.marchOffset[0] = cb.marchOffset[1] = 0.0f;
 	cb.coverage = s.coverage;
 	cb.softness = s.softness;
 	cb.detail = s.detail;
@@ -426,6 +438,11 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 		}
 		cb.lightDir[i][3] = cb.lightColor[i][3] = 0.0f;
 	}
+}
+
+int GetCloudsDownsample(int region)
+{
+	return region >= 0 && region < MAX_MISSION_REGIONS ? s_regions[region].downsample : 1;
 }
 
 double GetCloudsAltitude(int region, const int camPos[3])

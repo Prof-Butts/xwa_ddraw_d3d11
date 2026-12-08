@@ -26,6 +26,9 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 // FadeStart and FadeEnd
 double GetCloudsAltitude(int region, const int camPos[3]);
 
+// The region's march resolution divider (Downsample): 1, 2 or 4
+int GetCloudsDownsample(int region);
+
 // The noise textures (t1: base, t2: detail) and their sampler (trilinear, wrap), created on
 // first use. False if they couldn't be created.
 bool GetCloudsNoise(ID3D11Device* device, ID3D11ShaderResourceView** baseSRV,

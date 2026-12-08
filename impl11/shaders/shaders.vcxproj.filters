@@ -108,6 +108,8 @@
     <FxCompile Include="GTAOGI.hlsl" />
     <FxCompile Include="Clouds.hlsl" />
     <FxCompile Include="CloudsVR.hlsl" />
+    <FxCompile Include="CloudsUpsample.hlsl" />
+    <FxCompile Include="CloudsUpsampleVR.hlsl" />
     <FxCompile Include="FogGrid.hlsl" />
     <FxCompile Include="FogGridVR.hlsl" />
     <FxCompile Include="GITemporal.hlsl" />

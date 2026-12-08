@@ -24,80 +24,10 @@
  * detailOrigin, computed in double precision on the CPU), so the shader only adds small offsets.
  */
 
-#ifdef INSTANCED_RENDERING
-Texture2DArray texPos : register(t0); // The positions (metric camera space, Y+ up, Z+ forward)
-#define POS_LOAD(p) texPos.Load(int4(p, viewId, 0))
-#else
-Texture2D texPos : register(t0);
-#define POS_LOAD(p) texPos.Load(int3(p, 0))
-#endif
+#include "CloudsCB.h"
 Texture3D texBase   : register(t1); // The base shape, equalized to 0..1
 Texture3D texDetail : register(t2); // The detail (Worley), 0..1
-#ifndef INSTANCED_RENDERING
-// Flat mode: the reticle, which the lighting pass already blended into the scene (premultiplied
-// alpha) when reticleInScene is set. VR draws the reticle after the clouds (RenderExternalHUD()).
-Texture2D texReticle : register(t3);
-#endif
 SamplerState samWrap : register(s0); // Trilinear, wrap
-
-// CloudsCBuffer in EffectsCommon.h. b13 is shared with the other full-screen passes that use it
-// (GITemporalCBuffer, FogGridCBuffer): each pass binds its own buffer before drawing.
-cbuffer ConstantBuffer : register(b13)
-{
-	// The view ray (WorldRayCommon.h)
-	matrix invProjEye[2];
-	// 128 bytes
-	float4 viewToWorld[3];
-	// 176 bytes
-	float4 proj;
-	float4 vpScale;
-	float4 viewport;
-	// 224 bytes
-	float2 fullSize;
-	float  vrMode;
-	float  cloudSteps;     // The number of samples along the ray
-	// 240 bytes
-	float3 baseOrigin;     // The camera's position in the base texture's tile (0..1)
-	float  baseInvTile;    // 1 / the base texture's tile size (1/m)
-	// 256 bytes
-	float3 detailOrigin;   // The same for the detail texture
-	float  detailInvTile;
-	// 272 bytes
-	float3 cloudColor;     // The cloud's color (its albedo)
-	float  coverage;       // 0..1: the fraction of space that is cloud
-	// 288 bytes
-	float  softness;       // The width of the edges, in base-noise units
-	float  detail;         // 0..1: how much the detail erodes the edges
-	float  extinction;     // 1/m at full density
-	float  range;          // m: how far the clouds are drawn
-	// 304 bytes
-	float  rangeFadeStart; // m: the clouds fade out from here to the range
-	float  reticleInScene; // Flat mode: 1 if the lighting pass blended the reticle into the scene (texReticle)
-	float  lightSteps;     // Samples toward the brightest light, for its shadow (0: no shadow)
-	float  lightDist;      // m: how far toward that light the shadow samples reach
-	// 320 bytes
-	float3 ambientLight;   // The fill light
-	float  phaseG;         // The forward lobe's Henyey-Greenstein g (ForwardScattering)
-	// 336 bytes
-	float  numLights;      // The lights in lightDir/lightColor (the brightest first)
-	float  tonemap;        // 1: the scene is already tonemapped (the new PBR shading): do the same here
-	float  exposure;       // Its exposure (exposure_mult)
-	float  dynamicLightStrength; // Scales the lasers', explosions' and light emitters' light (0: off)
-	// 352 bytes
-	float4 lightDir[4];    // xyz: toward the light, in XWA's world axes
-	float4 lightColor[4];  // rgb: the light's color * LightStrength
-	// 480 bytes
-	float4 dynamicLightCloudStrength[4]; // Per dynamic light (LightPoint*, 4 per float4): light_cloud_strength
-	// 544 bytes
-	float3 fadeAxis;       // The layers' "up" (FadeAxis), unit length, in XWA's world axes
-	float  fadeCamAlt;     // m: the camera's altitude along fadeAxis minus FadeStart
-	// 560 bytes
-	float  fadeInvWidth;   // 1 / (FadeEnd - FadeStart), 1/m
-	float  upperCoverage;  // The coverage past FadeEnd
-	float  upperExtinction; // The extinction past FadeEnd (1/m)
-	float  fadeEnabled;    // 1: the clouds change from the lower layer to the upper one along fadeAxis
-	// 576 bytes
-};
 
 #include "WorldRayCommon.h"
 #include "PBRShadingV2.h"   // SRGBToLinear(), LinearToSRGB(), ACESFitted()
@@ -113,15 +43,6 @@ cbuffer ConstantBuffer : register(b13)
 #define L_FADEOUT_B_0 50.0
 #define L_FADEOUT_B_1 1000.0
 #endif
-
-struct PixelShaderInput
-{
-	float4 pos    : SV_POSITION;
-	float2 uv     : TEXCOORD;
-#ifdef INSTANCED_RENDERING
-	uint   viewId : SV_RenderTargetArrayIndex;
-#endif
-};
 
 // A per-pixel offset (0..1) for the first sample, so the steps don't show as bands
 float InterleavedGradientNoise(float2 px)
@@ -349,20 +270,19 @@ float4 main(PixelShaderInput input) : SV_TARGET
 #else
 	const uint viewId = 0;
 #endif
-	if (OutsideSceneViewport(input.pos.xy))
+	// This texel's screen pixel (the march may run at a lower resolution)
+	const int2 px = MarchPixel(int2(input.pos.xy));
+	const float2 fpx = px + 0.5;
+	if (OutsideSceneViewport(fpx))
 		return float4(0.0, 0.0, 0.0, 0.0);
 	// The view ray in the camera's axes and in the world's
-	const float3 dv = ViewRay(input.pos.xy, viewId);
+	const float3 dv = ViewRay(fpx, viewId);
 	const float3 d = float3(dot(viewToWorld[0].xyz, dv), dot(viewToWorld[1].xyz, dv), dot(viewToWorld[2].xyz, dv));
 	// The dynamic lights' coordinates: the camera's axes with Z negated
 	const float3 dvNeg = float3(dv.xy, -dv.z);
 
-	// The nearest surface along this pixel ends the march. The background is cleared to
-	// (0, 0, 32000, 0) (Direct3DDevice.cpp), and surfaces write their coverage in w.
-	const float4 Pw = POS_LOAD(int2(input.pos.xy));
-	float tEnd = range;
-	if (Pw.w > 0.0 && Pw.z > 0.0 && Pw.z < 31999.0)
-		tEnd = min(tEnd, length(Pw.xyz));
+	// The nearest surface along this pixel ends the march
+	float tEnd = SurfaceDistance(px, viewId);
 
 	// The layers: when one of them is empty (coverage 0), only the part of the ray on the other
 	// side of the plane can have clouds. The samples are spread over that part [tStart, tStop],
@@ -459,11 +379,5 @@ float4 main(PixelShaderInput input) : SV_TARGET
 		const float3 c = result.rgb / result.a;
 		result.rgb = LinearToSRGB(ACESFitted(exposure * c)) * result.a;
 	}
-#ifndef INSTANCED_RENDERING
-	// The reticle is already in the scene: thin the clouds where it's opaque, so it stays on top.
-	// Exact where the reticle is fully opaque or absent; close enough on its antialiased edges.
-	if (reticleInScene > 0.5)
-		result *= 1.0 - texReticle.SampleLevel(samWrap, input.uv, 0).a;
-#endif
 	return result;
 }

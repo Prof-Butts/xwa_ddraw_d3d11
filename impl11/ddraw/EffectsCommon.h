@@ -587,6 +587,12 @@ typedef struct CloudsCBufferStruct {
 	float upperExtinction;     // The extinction past FadeEnd (1/m)
 	float fadeEnabled;         // 1: the clouds change from the lower layer to the upper one along fadeAxis
 	// 576 bytes
+	// The march runs at 1 / marchScale of the resolution, each texel q for the screen pixel
+	// q * marchScale + marchOffset; the upscale pass brings it back (CloudsUpsampleCommon.h)
+	float marchScale;          // 1: full resolution, 2: half, 4: quarter
+	float marchOffset[2];      // Pixels, 0..marchScale - 1
+	float marchUnused;
+	// 592 bytes
 } CloudsCBuffer;
 
 // A light for the clouds: XWA's global lights, as the ships are lit (Clouds.cpp)

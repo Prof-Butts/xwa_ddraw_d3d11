@@ -545,6 +545,8 @@ public:
 	ComPtr<ID3D11PixelShader> _fogGridPS_VR;
 	ComPtr<ID3D11PixelShader> _cloudsPS;            // Volumetric clouds (CloudsCommon.h)
 	ComPtr<ID3D11PixelShader> _cloudsPS_VR;
+	ComPtr<ID3D11PixelShader> _cloudsUpsamplePS;    // The clouds' upscale (CloudsUpsampleCommon.h)
+	ComPtr<ID3D11PixelShader> _cloudsUpsamplePS_VR;
 	ComPtr<ID3D11PixelShader> _giDenoisePS;         // Indirect light: the denoise filter
 	ComPtr<ID3D11PixelShader> _giDenoisePS_VR;
 	ComPtr<ID3D11PixelShader> _giBlurPS;            // Indirect light: the wider filter (pbr_gi_blur_radius)

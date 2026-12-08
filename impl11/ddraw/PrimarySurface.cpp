@@ -4010,14 +4010,14 @@ static const GIMotionCandidates& GetGIMotionCandidates()
 	{
 		s_lastLog = now;
 		const GIMotionCandidates& c = s_candidates;
-		log_debug("[DBG] [PROF] [GI] Temporal: bounce %s (weight %0.2f), emitters %s (weight %0.2f); attached %s (%s, sphere at %0.2f, %0.2f, %0.2f m, radius %0.2f m); "
+		/*log_debug("[DBG] [PROF] [GI] Temporal: bounce %s (weight %0.2f), emitters %s (weight %0.2f); attached %s (%s, sphere at %0.2f, %0.2f, %0.2f m, radius %0.2f m); "
 			"world %s (%d static objects, %d agree, chosen at %0.0f m)",
 			g_bPBRGITemporal ? "on" : "off", g_fPBRGITemporalWeight,
 			g_bPBRGIEmitterTemporal ? "on" : "off", g_fPBRGIEmitterTemporalWeight,
 			c.attachedValid ? "valid" : "none",
 			g_GIMotionCur.attachedIsCockpit ? "cockpit" : "exterior",
 			c.sphere[0], c.sphere[1], c.sphere[2], c.sphere[3],
-			c.worldValid ? "valid" : "none", c.staticObjects, c.agreeing, c.worldDistance);
+			c.worldValid ? "valid" : "none", c.staticObjects, c.agreeing, c.worldDistance);*/
 		for (int i = 0; i < c.numDisagreements; i++)
 		{
 			const GIMotionCandidates::Disagreement& d = c.disagreements[i];
@@ -8511,21 +8511,27 @@ template<class CB> static bool FillWorldRayCB(CB& cb, DeviceResources* resources
 }
 
 /*
- * Draws a full-screen world-space pass (its constant buffer must already be bound) into the
- * offscreen buffer, with the positions in t0, the given SRVs in t1..., and the given sampler in
- * s0. srcBlend/destBlend apply to the colors; the alpha channel is left alone. The caller saves
- * and restores the context.
+ * Draws a full-screen world-space pass (its constant buffer must already be bound), with the
+ * positions in t0, the given SRVs in t1..., and the given sampler in s0. By default it draws into
+ * the offscreen buffer: srcBlend/destBlend apply to the colors, and the alpha channel is left
+ * alone. With a target (rtv, its size), it writes all four channels there without blending
+ * (srcBlend/destBlend are ignored). resolvePositions = false reuses the positions that a previous
+ * pass resolved this frame. The caller saves and restores the context.
  */
 static void DrawWorldRayPass(DeviceResources* resources, ID3D11PixelShader* ps, D3D11_BLEND srcBlend,
-	D3D11_BLEND destBlend, ID3D11ShaderResourceView* const* extraSRVs, int numExtraSRVs, ID3D11SamplerState* sampler)
+	D3D11_BLEND destBlend, ID3D11ShaderResourceView* const* extraSRVs, int numExtraSRVs, ID3D11SamplerState* sampler,
+	ID3D11RenderTargetView* rtv = nullptr, UINT rtvWidth = 0, UINT rtvHeight = 0, bool resolvePositions = true)
 {
 	auto& context = resources->_d3dDeviceContext;
 
 	// The positions
-	context->ResolveSubresource(resources->_depthBufAsInput, 0, resources->_depthBuf, 0, AO_DEPTH_BUFFER_FORMAT);
-	if (g_bUseSteamVR)
-		context->ResolveSubresource(resources->_depthBufAsInput, D3D11CalcSubresource(0, 1, 1),
-			resources->_depthBuf, D3D11CalcSubresource(0, 1, 1), AO_DEPTH_BUFFER_FORMAT);
+	if (resolvePositions)
+	{
+		context->ResolveSubresource(resources->_depthBufAsInput, 0, resources->_depthBuf, 0, AO_DEPTH_BUFFER_FORMAT);
+		if (g_bUseSteamVR)
+			context->ResolveSubresource(resources->_depthBufAsInput, D3D11CalcSubresource(0, 1, 1),
+				resources->_depthBuf, D3D11CalcSubresource(0, 1, 1), AO_DEPTH_BUFFER_FORMAT);
+	}
 
 	UINT stride = sizeof(MainVertex), offset = 0;
 	resources->InitVertexBuffer(resources->_postProcessVertBuffer.GetAddressOf(), &stride, &offset);
@@ -8545,25 +8551,39 @@ static void DrawWorldRayPass(DeviceResources* resources, ID3D11PixelShader* ps, 
 	resources->InitDepthStencilState(depthState, &depthDesc);
 
 	D3D11_BLEND_DESC blendDesc{};
-	blendDesc.RenderTarget[0].BlendEnable = TRUE;
-	blendDesc.RenderTarget[0].SrcBlend = srcBlend;
-	blendDesc.RenderTarget[0].DestBlend = destBlend;
-	blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-	blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
-	blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
-	blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
-	blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED |
-		D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+	if (rtv == nullptr)
+	{
+		blendDesc.RenderTarget[0].BlendEnable = TRUE;
+		blendDesc.RenderTarget[0].SrcBlend = srcBlend;
+		blendDesc.RenderTarget[0].DestBlend = destBlend;
+		blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+		blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+		blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+		blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+		blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED |
+			D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+	}
+	else
+	{
+		blendDesc.RenderTarget[0].BlendEnable = FALSE;
+		blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+		blendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;
+		blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+		blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+		blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+		blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+		blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+	}
 	resources->InitBlendState(nullptr, &blendDesc);
 
 	D3D11_VIEWPORT viewport{};
-	viewport.Width = (float)resources->_backbufferWidth;
-	viewport.Height = (float)resources->_backbufferHeight;
+	viewport.Width = (float)(rtv != nullptr ? rtvWidth : resources->_backbufferWidth);
+	viewport.Height = (float)(rtv != nullptr ? rtvHeight : resources->_backbufferHeight);
 	viewport.MinDepth = D3D11_MIN_DEPTH;
 	viewport.MaxDepth = D3D11_MAX_DEPTH;
 	resources->InitViewport(&viewport);
 
-	ID3D11RenderTargetView* rtvs[1] = { resources->_renderTargetView.Get() };
+	ID3D11RenderTargetView* rtvs[1] = { rtv != nullptr ? rtv : resources->_renderTargetView.Get() };
 	context->OMSetRenderTargets(1, rtvs, NULL);
 	ID3D11ShaderResourceView* srvs[4] = { resources->_depthBufSRV.Get(), NULL, NULL, NULL };
 	for (int i = 0; i < numExtraSRVs && i < 3; i++)
@@ -8635,8 +8655,88 @@ void PrimarySurface::RenderFogGridTest()
 }
 
 /*
+ * The clouds' march result (CloudsCommon.h), at 1 / Downsample of the screen's size (rounded up),
+ * an array of two in SteamVR: premultiplied color, alpha = coverage. Created on first use and
+ * again when the size changes.
+ */
+static struct CloudsLowResBuffer
+{
+	ComPtr<ID3D11Texture2D> tex;
+	ComPtr<ID3D11RenderTargetView> rtv;
+	ComPtr<ID3D11ShaderResourceView> srv;
+	UINT width = 0, height = 0;
+	bool vr = false;
+	bool failed = false;
+} s_cloudsLowRes;
+
+static bool GetCloudsLowResBuffer(DeviceResources* resources, UINT width, UINT height)
+{
+	CloudsLowResBuffer& b = s_cloudsLowRes;
+	if (b.tex != nullptr && b.width == width && b.height == height && b.vr == g_bUseSteamVR)
+		return true;
+	if (b.failed && b.width == width && b.height == height && b.vr == g_bUseSteamVR)
+		return false;
+	b.tex.Release();
+	b.rtv.Release();
+	b.srv.Release();
+	b.width = width;
+	b.height = height;
+	b.vr = g_bUseSteamVR;
+	b.failed = true;
+
+	const UINT slices = g_bUseSteamVR ? 2 : 1;
+	D3D11_TEXTURE2D_DESC desc = {};
+	desc.Width = width;
+	desc.Height = height;
+	desc.MipLevels = 1;
+	desc.ArraySize = slices;
+	desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	desc.SampleDesc.Count = 1;
+	desc.Usage = D3D11_USAGE_DEFAULT;
+	desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+	auto& device = resources->_d3dDevice;
+	if (FAILED(device->CreateTexture2D(&desc, nullptr, b.tex.GetAddressOf())))
+	{
+		log_debug("[DBG] [CLOUDS] Could not create the %ux%u march buffer", width, height);
+		return false;
+	}
+	D3D11_RENDER_TARGET_VIEW_DESC rtvDesc = {};
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+	rtvDesc.Format = srvDesc.Format = desc.Format;
+	if (g_bUseSteamVR)
+	{
+		rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+		rtvDesc.Texture2DArray.ArraySize = slices;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+		srvDesc.Texture2DArray.MipLevels = 1;
+		srvDesc.Texture2DArray.ArraySize = slices;
+	}
+	else
+	{
+		rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		srvDesc.Texture2D.MipLevels = 1;
+	}
+	if (FAILED(device->CreateRenderTargetView(b.tex.Get(), &rtvDesc, b.rtv.GetAddressOf())) ||
+		FAILED(device->CreateShaderResourceView(b.tex.Get(), &srvDesc, b.srv.GetAddressOf())))
+	{
+		log_debug("[DBG] [CLOUDS] Could not create the march buffer's views");
+		b.tex.Release();
+		b.rtv.Release();
+		b.srv.Release();
+		return false;
+	}
+	b.failed = false;
+	log_debug("[DBG] [PROF] [CLOUDS] March buffer: %ux%u%s (screen %ux%u)", width, height, g_bUseSteamVR ? " x 2" : "",
+		resources->_backbufferWidth, resources->_backbufferHeight);
+	return true;
+}
+
+/*
  * Volumetric clouds (CloudsCommon.h, Clouds.cpp), for the regions whose mission .ini enables
- * them ([Clouds]). Blended over the offscreen buffer as premultiplied alpha. Flat and SteamVR.
+ * them ([Clouds]). Two passes: the march, at 1 / Downsample of the resolution (Clouds.hlsl), and
+ * the upscale (CloudsUpsample.hlsl), which blends it over the offscreen buffer as premultiplied
+ * alpha, guided by the depth so that the ships' edges stay sharp. Flat and SteamVR.
  */
 void PrimarySurface::RenderClouds()
 {
@@ -8647,10 +8747,16 @@ void PrimarySurface::RenderClouds()
 	if (!UpdateClouds(region))
 		return;
 	ID3D11PixelShader* ps = g_bUseSteamVR ? resources->_cloudsPS_VR.Get() : resources->_cloudsPS.Get();
-	// t1, t2: the noise; t3 (flat mode): the reticle
-	ID3D11ShaderResourceView* srvs[3] = { nullptr, nullptr, nullptr };
+	ID3D11PixelShader* upsamplePS = g_bUseSteamVR ? resources->_cloudsUpsamplePS_VR.Get() : resources->_cloudsUpsamplePS.Get();
+	// The march's t1, t2: the noise
+	ID3D11ShaderResourceView* srvs[2] = { nullptr, nullptr };
 	ID3D11SamplerState* sampler = nullptr;
-	if (ps == nullptr || !GetCloudsNoise(resources->_d3dDevice, &srvs[0], &srvs[1], &sampler))
+	if (ps == nullptr || upsamplePS == nullptr || !GetCloudsNoise(resources->_d3dDevice, &srvs[0], &srvs[1], &sampler))
+		return;
+	const UINT scale = (UINT)GetCloudsDownsample(region);
+	const UINT lowWidth = (resources->_backbufferWidth + scale - 1) / scale;
+	const UINT lowHeight = (resources->_backbufferHeight + scale - 1) / scale;
+	if (!GetCloudsLowResBuffer(resources, lowWidth, lowHeight))
 		return;
 	CloudsCBuffer cb = {};
 	if (!FillWorldRayCB(cb, resources))
@@ -8742,8 +8848,9 @@ void PrimarySurface::RenderClouds()
 	// (RenderExternalHUD()).
 	const bool bReticleInScene = !g_bEnableVR && !g_bExternalHUDEnabled && g_bAOEnabled;
 	cb.reticleInScene = bReticleInScene ? 1.0f : 0.0f;
-	if (bReticleInScene)
-		srvs[2] = resources->_ReticleSRV.Get();
+	// The upscale's t1: the march's result; t3 (flat mode): the reticle
+	ID3D11ShaderResourceView* upsampleSRVs[3] = { s_cloudsLowRes.srv.Get(), nullptr,
+		bReticleInScene ? resources->_ReticleSRV.Get() : nullptr };
 
 	resources->BeginAnnotatedEvent(L"RenderClouds");
 	SaveContext();
@@ -8751,8 +8858,16 @@ void PrimarySurface::RenderClouds()
 	// b4: the shading system's lights. The clouds read the lasers', explosions' and light
 	// emitters' lights from it (LightPoint*, num_lasers), as the lighting pass does.
 	resources->InitPSConstantShadingSystem(resources->_shadingSysBuffer.GetAddressOf(), &g_ShadingSys_PSBuffer);
-	// Premultiplied alpha: the clouds' light plus what they let through of the scene
-	DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, srvs, bReticleInScene ? 3 : 2, sampler);
+	// The march, into the low-resolution buffer
+	resources->BeginAnnotatedEvent(L"CloudsMarch");
+	DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, srvs, 2, sampler,
+		s_cloudsLowRes.rtv.Get(), lowWidth, lowHeight);
+	resources->EndAnnotatedEvent();
+	// The upscale. Premultiplied alpha: the clouds' light plus what they let through of the scene.
+	resources->BeginAnnotatedEvent(L"CloudsUpsample");
+	DrawWorldRayPass(resources, upsamplePS, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, upsampleSRVs,
+		bReticleInScene ? 3 : 1, sampler, nullptr, 0, 0, false);
+	resources->EndAnnotatedEvent();
 	RestoreContext();
 	resources->EndAnnotatedEvent();
 }

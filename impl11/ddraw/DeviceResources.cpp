@@ -2167,14 +2167,18 @@ HRESULT DeviceResources::OnSizeChanged(HWND hWnd, DWORD dwWidth, DWORD dwHeight)
 	}
 
 	this->_backBuffer.Release();
-	if (g_b3DVisionEnabled && g_b3DVisionForceFullScreen) {
-		// Exit Full-screen mode if necessary before releasing the swapchain
+	{
+		// Exit full-screen mode before releasing the swap chain: DXGI raises an exception
+		// (0x087A0001, DXGI_ERROR_INVALID_CALL) when a full-screen swap chain is released.
+		// Not only 3D Vision goes full-screen: DXGI's own Alt+Enter does too, and XWA calls
+		// SetDisplayMode -> OnSizeChanged when it changes resolution (menus <-> flight).
 		IDXGIOutput *pTarget = nullptr;
 		BOOL bFullScreen = FALSE;
 		if (this->_swapChain != nullptr && SUCCEEDED(this->_swapChain->GetFullscreenState(&bFullScreen, &pTarget))) {
 			if (bFullScreen)
 				this->_swapChain->SetFullscreenState(FALSE, NULL);
-			pTarget->Release();
+			if (pTarget != nullptr) // NULL when windowed
+				pTarget->Release();
 		}
 	}
 	this->_swapChain.Release();

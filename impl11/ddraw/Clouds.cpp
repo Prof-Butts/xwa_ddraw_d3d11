@@ -10,8 +10,8 @@
  *   Region1Color      = 0.9, 0.85, 1.0  ; The cloud's own color, like a hull's paint (also a single value: gray)
  *   Region1LightStrength = 1.0          ; Multiplies XWA's lights, which light the clouds as they light the ships
  *   Region1AmbientStrength = 1.0        ; Multiplies the scene's ambient light (pbr_ambient * pbr_ambient_color)
- *   Region1ForwardScattering = 0.6      ; 0..1: how bright the clouds get when looking toward the sun
- *   Region1DynamicLightStrength = 1.0   ; How strongly lasers, explosions and light-emitting materials light the clouds (0: off)
+ *   Region1ForwardScattering = 0.5      ; 0..1: how bright the clouds get when looking toward the sun
+ *   Region1DynamicLightStrength = 10.0  ; How strongly lasers, explosions and light-emitting materials light the clouds (0: off)
  *   Region1Size       = 400             ; m: the size of the cloud shapes
  *   Region1Opacity    = 0.6             ; 0..1: how much light 100 m of full-density cloud blocks
  *   Region1Coverage   = 0.35            ; 0..1: the fraction of space that is cloud
@@ -33,7 +33,7 @@
  *
  *   AllRegionsSteps   = 48              ; Samples per ray (temporary: quality goes to SSAO.cfg later)
  *   AllRegionsLightSteps = 4            ; Samples toward the sun for the clouds' own shadows, 0..8 (0: none; temporary too)
- *   AllRegionsDownsample = 2            ; The clouds' resolution: 1 full, 2 half, 4 quarter (temporary too)
+ *   AllRegionsDownsample = 4            ; The clouds' resolution: 1 full, 2 half, 4 quarter (temporary too)
  *   AllRegionsBlueNoise = 1             ; 1: blue noise for the samples' per-pixel offset; 0: the old pattern (temporary, to compare)
  *   AllRegionsTemporal = 1              ; 1: average the frames (removes the grain); 0: off (temporary, to compare)
  *   AllRegionsTemporalWeight = 0.9      ; 0..0.98: how much of the previous frames is kept (more: smoother, slower to react)
@@ -55,8 +55,8 @@ namespace
 		float color[3] = { 1.0f, 1.0f, 1.0f };
 		float lightStrength = 1.0f;
 		float ambientStrength = 1.0f;
-		float forwardScattering = 0.6f;
-		float dynamicLightStrength = 1.0f;
+		float forwardScattering = 0.5f;
+		float dynamicLightStrength = 10.0f;
 		float size = 400.0f;
 		float opacity = 0.6f;
 		float coverage = 0.35f;
@@ -67,7 +67,7 @@ namespace
 		float drift[3] = { 0.0f, 0.0f, 0.0f };
 		float steps = 48.0f;
 		float lightSteps = 4.0f;
-		int   downsample = 2;
+		int   downsample = 4;
 		bool  blueNoise = true;
 		bool  temporal = true;
 		float temporalWeight = 0.9f;

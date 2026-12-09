@@ -14,7 +14,8 @@
  * cloud itself: a few base-density samples toward it give the optical depth, and two "octaves"
  * of attenuation (Wrenninge's approximation of multiple scattering) keep thick clouds from going
  * black. The lasers, explosions and light emitters are integrated analytically along each step
- * (DynamicLightsOverStep()), only for the ones whose range the pixel's ray goes through.
+ * (DynamicLightsOverStep()), only over the part of the ray inside each light's range and, for
+ * a spotlight, its cone (DynamicLightSpans()).
  *
  * Optionally, two layers (FadeStart, FadeEnd): along an axis, the coverage and the extinction
  * blend from the lower layer's to the upper one's (LayerAt()). When one layer has no clouds, each
@@ -162,26 +163,95 @@ float3 InScattered(float3 ofs, float3 d)
 // coordinates of ComputeDynamicLights() (PBRAddV2Common.h): metric camera space with Z negated.
 // The view ray is t * dirNeg in those coordinates (the camera is at the origin).
 
-// The lights whose range the view ray goes through before tEnd, as a bit mask (num_lasers <= 16).
-// Computed once per pixel, so each step only looks at those.
-uint DynamicLightMask(float3 dirNeg, float tEnd)
+// The part [lo, hi] of the view ray t * dirNeg inside a spotlight's cone: the points X where
+// the direction toward the light, normalize(P - X), is within the cone around coneDir
+// (dot >= coneCos, where the shading's smoothstep is 0). A cone narrower than 180 degrees is
+// convex, so the ray enters and leaves it at most once. Returns false if the ray misses it.
+// With W = X - P and A = -coneDir, the cone is dot(W, A) >= coneCos * |W|: the forward
+// nappe of dot(W, A)^2 - coneCos^2 |W|^2 >= 0, a quadratic in t.
+bool RayConeSpan(float3 P, float3 dirNeg, float3 coneDir, float coneCos, out float lo, out float hi)
+{
+	lo = -1e30;
+	hi = 1e30;
+	const float3 A = -coneDir;
+	const float dA = dot(dirNeg, A), pA = dot(P, A);
+	const float c2 = coneCos * coneCos;
+	// f(t) = qa t^2 + 2 qb t + qc
+	const float qa = dA * dA - c2 * dot(dirNeg, dirNeg);
+	const float qb = c2 * dot(dirNeg, P) - dA * pA;
+	const float qc = pA * pA - c2 * dot(P, P);
+	const float disc = qb * qb - qa * qc;
+	if (abs(qa) < 1e-6)
+		return true; // The ray runs along the cone's side: keep the sphere's chord
+	if (qa > 0.0)
+	{
+		// The ray's direction is within the cone's angle: it's inside one nappe from -inf to t1,
+		// and inside the other from t2 to +inf. The forward nappe is the one it heads into.
+		if (disc <= 0.0)
+			return true; // Through the apex: in the cone (or on its axis) on one side of it
+		const float r = sqrt(disc);
+		const float t1 = (-qb - r) / qa, t2 = (-qb + r) / qa;
+		if (dA > 0.0)
+			lo = t2;
+		else
+			hi = t1;
+		return true;
+	}
+	// The ray's direction is outside the cone's angle: it crosses a nappe over [t1, t2], if at all
+	if (disc <= 0.0)
+		return false;
+	const float r = sqrt(disc);
+	const float t1 = (-qb + r) / qa, t2 = (-qb - r) / qa; // qa < 0: t1 <= t2
+	// Is that the forward nappe? (dot(W, A) > 0 at the middle)
+	if ((0.5 * (t1 + t2)) * dA - pA <= 0.0)
+		return false;
+	lo = t1;
+	hi = t2;
+	return true;
+}
+
+// The dynamic lights this pixel's ray passes through between tStart and tEnd, as a bit mask
+// (num_lasers <= 16), and for each one the part [lo, hi] of the ray that its light reaches:
+// inside its range (a sphere) and, for a spotlight, its cone. span is where any of them does.
+// Computed once per pixel, so each step only looks at those lights, and only where they reach.
+uint DynamicLightSpans(float3 dirNeg, float tStart, float tEnd, out float2 lightSpan[MAX_CB_POINT_LIGHTS], out float2 span)
 {
 	uint mask = 0;
+	span = float2(1e30, -1e30);
 	[loop]
-	for (uint i = 0; i < num_lasers; i++)
+	for (uint i = 0; i < MAX_CB_POINT_LIGHTS; i++)
 	{
+		lightSpan[i] = 0.0;
+		if (i >= num_lasers)
+			continue;
 		const float3 P = LightPoint[i].xyz;
-		const float tc = dot(P, dirNeg);            // Where the ray passes closest to the light
-		const float h2 = dot(P, P) - tc * tc;       // How close, squared
+		float lo = tStart, hi = tEnd;
+		// Its range
 		const float rangeSqr = LightPointColor[i].w; // 0: no limit
 		if (rangeSqr > 0.0)
 		{
+			const float tc = dot(P, dirNeg);            // Where the ray passes closest to the light
+			const float h2 = dot(P, P) - tc * tc;       // How close, squared
 			if (h2 >= rangeSqr)
 				continue;
 			const float halfChord = sqrt(rangeSqr - h2);
-			if (tc + halfChord <= 0.0 || tc - halfChord >= tEnd)
-				continue;
+			lo = max(lo, tc - halfChord);
+			hi = min(hi, tc + halfChord);
 		}
+		// Its cone. Wider cones (coneCos < 0) aren't convex: only their range is used.
+		const float coneCos = LightPointDirection[i].w;
+		if (coneCos > 0.0)
+		{
+			float cLo, cHi;
+			if (!RayConeSpan(P, dirNeg, LightPointDirection[i].xyz, coneCos, cLo, cHi))
+				continue;
+			lo = max(lo, cLo);
+			hi = min(hi, cHi);
+		}
+		if (hi <= lo)
+			continue;
+		lightSpan[i] = float2(lo, hi);
+		span = float2(min(span.x, lo), max(span.y, hi));
 		mask |= 1u << i;
 	}
 	return mask;
@@ -196,9 +266,9 @@ uint DynamicLightMask(float3 dirNeg, float tEnd)
 //   lasers, 1 / (1 + k d^2): the same, with h^2 + 1 / k, times 1 / k
 // where tc is where the ray passes closest to the light and h how close. The step is clipped
 // to the light's range (instead of ComputeDynamicLights()' fade to 0 there, where the light is
-// already too faint to see). The cone, the phase and the transmittance are taken where the
+// already too faint to see) and to its cone (DynamicLightSpans()). The cone, the phase and the transmittance are taken where the
 // step passes closest to the light.
-float3 DynamicLightsOverStep(uint mask, float3 dirNeg, float t0, float t1, float sigma)
+float3 DynamicLightsOverStep(uint mask, float2 lightSpan[MAX_CB_POINT_LIGHTS], float3 dirNeg, float t0, float t1, float sigma)
 {
 	float3 sum = 0.0;
 	uint m = mask;
@@ -207,20 +277,13 @@ float3 DynamicLightsOverStep(uint mask, float3 dirNeg, float t0, float t1, float
 	{
 		const uint i = firstbitlow(m);
 		m &= m - 1;
+		// The part of the step that the light reaches (its range and its cone)
+		const float a = max(t0, lightSpan[i].x), b = min(t1, lightSpan[i].y);
+		if (b <= a)
+			continue;
 		const float3 P = LightPoint[i].xyz;
 		const float tc = dot(P, dirNeg);
 		const float h2 = max(dot(P, P) - tc * tc, 0.0);
-		// The part of the step inside the light's range
-		float a = t0, b = t1;
-		const float rangeSqr = LightPointColor[i].w;
-		if (rangeSqr > 0.0)
-		{
-			const float halfChord = sqrt(max(rangeSqr - h2, 0.0));
-			a = max(a, tc - halfChord);
-			b = min(b, tc + halfChord);
-		}
-		if (b <= a)
-			continue;
 
 		const float falloff = LightPoint[i].w;
 		float integral;
@@ -339,8 +402,18 @@ CloudsOutput main(PixelShaderInput input)
 	if (tStart >= tEnd)
 		return NoClouds(tSurface);
 
-	// The dynamic lights this pixel's ray passes through
-	const uint lightMask = (num_lasers > 0 && dynamicLightStrength > 0.0) ? DynamicLightMask(dvNeg, tEnd) : 0;
+	// The dynamic lights this pixel's ray passes through, and where they reach along it
+	float2 lightSpan[MAX_CB_POINT_LIGHTS];
+	float2 lightsSpan = float2(1e30, -1e30);
+	uint lightMask = 0;
+	if (num_lasers > 0 && dynamicLightStrength > 0.0)
+		lightMask = DynamicLightSpans(dvNeg, tStart, tEnd, lightSpan, lightsSpan);
+	else
+	{
+		[unroll]
+		for (int k = 0; k < MAX_CB_POINT_LIGHTS; k++)
+			lightSpan[k] = 0.0;
+	}
 
 	// The samples are spread quadratically, t = tStart + len * u^2: dense near the camera (or
 	// where the clouds start), where the clouds cover the most pixels, and sparse far away. len
@@ -383,8 +456,9 @@ CloudsOutput main(PixelShaderInput input)
 				const float sigma = layer.extinction * dens;
 				const float a = 1.0 - exp(-sigma * dt);
 				float3 scattered = a * InScattered(ofs, d);
-				if (lightMask != 0)
-					scattered += sigma * DynamicLightsOverStep(lightMask, dvNeg, t0, t, sigma);
+				// Only the steps where some dynamic light reaches
+				if (lightMask != 0 && t > lightsSpan.x && t0 < lightsSpan.y)
+					scattered += sigma * DynamicLightsOverStep(lightMask, lightSpan, dvNeg, t0, t, sigma);
 				L += T * albedo * scattered;
 				depthW += T * a;
 				depthSum += T * a * t;

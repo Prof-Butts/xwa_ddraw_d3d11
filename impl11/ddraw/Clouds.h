@@ -32,7 +32,20 @@ int GetCloudsDownsample(int region);
 // How far the clouds have drifted so far (m, XWA's world axes): the temporal filter follows them
 void GetCloudsDrift(double drift[3]);
 
+// Called while a mission loads (D3dOptCreateTextureColorLight, like the cubemaps): loads its
+// [Clouds] settings and, if any region has clouds, starts computing the noise on a worker thread
+// (StartCloudsNoiseBuild(), once), so it's ready by the mission's first frame. Missions without
+// clouds never compute it.
+void PrepareCloudsForMission();
+void StartCloudsNoiseBuild();
+// Frees the noise textures (they're built again for the next mission with clouds)
+void ReleaseCloudsNoise();
+// Frees all the clouds' GPU memory: the noise and the march's low-resolution buffers
+// (PrimarySurface.cpp). PrepareCloudsForMission() calls it when a mission without clouds loads.
+void ReleaseCloudsResources();
+
 // The noise textures (t1: base, t2: detail, t3: the blue noise for the samples' offsets) and
-// their sampler (trilinear, wrap), created on first use. False if they couldn't be created.
+// their sampler (trilinear, wrap), created on first use from StartCloudsNoiseBuild()'s noise (it
+// waits for it if it isn't ready yet). False if they couldn't be created.
 bool GetCloudsNoise(ID3D11Device* device, ID3D11ShaderResourceView** baseSRV,
 	ID3D11ShaderResourceView** detailSRV, ID3D11ShaderResourceView** blueNoiseSRV, ID3D11SamplerState** sampler);

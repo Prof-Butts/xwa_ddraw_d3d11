@@ -99,6 +99,19 @@ namespace
 	ComPtr<ID3D11SamplerState> s_sampler;
 	bool s_noiseFailed = false;
 
+	// The noise is computed on the CPU (about 300 ms), on a worker thread started while the first
+	// mission with clouds is loading (PrepareCloudsForMission()), so it's ready by its first frame.
+	// A plain thread, not std::async: a future waits for its task when it's destroyed, which could
+	// hang the exit.
+	struct NoiseData
+	{
+		std::vector<uint8_t> base, detail;
+		std::vector<uint16_t> blueNoise;
+		double ms = 0.0, blueNoiseMs = 0.0; // How long it took
+	};
+	HANDLE s_noiseThread = nullptr;
+	NoiseData* s_noiseData = nullptr; // Written by the worker thread before it ends
+
 	std::string Key(int region, const char* name)
 	{
 		return (region < 0 ? std::string("AllRegions") : "Region" + std::to_string(region)) + name;
@@ -473,17 +486,39 @@ void RequestCloudsReload()
 	s_reload = true;
 }
 
+// Loads the settings when the mission changes (or a reload was requested). True if it loaded them.
+static bool LoadSettingsIfNeeded()
+{
+	if (*missionIndexLoaded == s_missionIndex && s_missionName == xwaMissionFileName && !s_reload)
+		return false;
+	s_missionIndex = *missionIndexLoaded;
+	s_missionName = xwaMissionFileName;
+	s_reload = false;
+	LoadSettings();
+	return true;
+}
+
+void PrepareCloudsForMission()
+{
+	if (missionIndexLoaded == nullptr || xwaMissionFileName == nullptr || xwaMissionFileName[0] == 0)
+		return;
+	if (!LoadSettingsIfNeeded())
+		return;
+	for (int i = 0; i < MAX_MISSION_REGIONS; i++)
+		if (s_regions[i].enabled)
+		{
+			StartCloudsNoiseBuild();
+			return;
+		}
+	// No clouds in this mission: free what the previous one used
+	ReleaseCloudsResources();
+}
+
 bool UpdateClouds(int region)
 {
 	if (missionIndexLoaded == nullptr || xwaMissionFileName == nullptr)
 		return false;
-	if (*missionIndexLoaded != s_missionIndex || s_missionName != xwaMissionFileName || s_reload)
-	{
-		s_missionIndex = *missionIndexLoaded;
-		s_missionName = xwaMissionFileName;
-		s_reload = false;
-		LoadSettings();
-	}
+	LoadSettingsIfNeeded();
 
 	// The drift, with the real time since the last frame (at most 1/4 s, so a pause or a
 	// loading screen doesn't make the clouds jump)
@@ -588,6 +623,56 @@ double GetCloudsAltitude(int region, const int camPos[3])
 	return Altitude(axis, camPos);
 }
 
+namespace
+{
+	NoiseData* BuildNoise()
+	{
+		LARGE_INTEGER t0, tb, t1, freq;
+		QueryPerformanceFrequency(&freq);
+		QueryPerformanceCounter(&t0);
+		NoiseData* d = new NoiseData();
+		d->base = MakeBaseNoise();
+		d->detail = MakeDetailNoise();
+		QueryPerformanceCounter(&tb);
+		d->blueNoise = MakeBlueNoise();
+		QueryPerformanceCounter(&t1);
+		d->ms = 1000.0 * (t1.QuadPart - t0.QuadPart) / freq.QuadPart;
+		d->blueNoiseMs = 1000.0 * (t1.QuadPart - tb.QuadPart) / freq.QuadPart;
+		return d;
+	}
+
+	DWORD WINAPI NoiseThread(LPVOID)
+	{
+		s_noiseData = BuildNoise();
+		return 0;
+	}
+}
+
+void StartCloudsNoiseBuild()
+{
+	if (s_noiseThread != nullptr || s_noiseData != nullptr || s_baseSRV != nullptr || s_noiseFailed)
+		return;
+	s_noiseThread = CreateThread(nullptr, 0, NoiseThread, nullptr, 0, nullptr);
+	if (s_noiseThread != nullptr)
+		SetThreadPriority(s_noiseThread, THREAD_PRIORITY_BELOW_NORMAL);
+}
+
+void ReleaseCloudsNoise()
+{
+	if (s_noiseThread != nullptr)
+	{
+		WaitForSingleObject(s_noiseThread, INFINITE);
+		CloseHandle(s_noiseThread);
+		s_noiseThread = nullptr;
+	}
+	delete s_noiseData;
+	s_noiseData = nullptr;
+	s_baseSRV.Release();
+	s_detailSRV.Release();
+	s_blueNoiseSRV.Release();
+	s_sampler.Release();
+}
+
 bool GetCloudsNoise(ID3D11Device* device, ID3D11ShaderResourceView** baseSRV,
 	ID3D11ShaderResourceView** detailSRV, ID3D11ShaderResourceView** blueNoiseSRV, ID3D11SamplerState** sampler)
 {
@@ -595,12 +680,24 @@ bool GetCloudsNoise(ID3D11Device* device, ID3D11ShaderResourceView** baseSRV,
 		return false;
 	if (s_baseSRV == nullptr || s_detailSRV == nullptr || s_blueNoiseSRV == nullptr || s_sampler == nullptr)
 	{
-		LARGE_INTEGER t0, tb, t1, freq;
+		LARGE_INTEGER t0, tw, t1, freq;
 		QueryPerformanceCounter(&t0);
-		bool ok = CreateTexture3D(device, BASE_RES, MakeBaseNoise(), s_baseSRV) &&
-			CreateTexture3D(device, DETAIL_RES, MakeDetailNoise(), s_detailSRV);
-		QueryPerformanceCounter(&tb);
-		ok = ok && CreateTexture2D(device, BLUE_NOISE_RES, MakeBlueNoise(), s_blueNoiseSRV);
+		// The worker thread's noise; built here if it never started (or the device was recreated
+		// after its noise was used)
+		bool worker = false;
+		if (s_noiseThread != nullptr)
+		{
+			WaitForSingleObject(s_noiseThread, INFINITE);
+			CloseHandle(s_noiseThread);
+			s_noiseThread = nullptr;
+			worker = s_noiseData != nullptr;
+		}
+		NoiseData* d = worker ? s_noiseData : BuildNoise();
+		s_noiseData = nullptr;
+		QueryPerformanceCounter(&tw);
+		bool ok = CreateTexture3D(device, BASE_RES, d->base, s_baseSRV) &&
+			CreateTexture3D(device, DETAIL_RES, d->detail, s_detailSRV) &&
+			CreateTexture2D(device, BLUE_NOISE_RES, d->blueNoise, s_blueNoiseSRV);
 		D3D11_SAMPLER_DESC sd = {};
 		sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 		sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
@@ -614,8 +711,11 @@ bool GetCloudsNoise(ID3D11Device* device, ID3D11ShaderResourceView** baseSRV,
 		}
 		QueryPerformanceCounter(&t1);
 		QueryPerformanceFrequency(&freq);
-		log_debug("[DBG] [PROF] [CLOUDS] Noise textures created in %0.1f ms (blue noise: %0.1f ms)",
-			1000.0 * (t1.QuadPart - t0.QuadPart) / freq.QuadPart, 1000.0 * (t1.QuadPart - tb.QuadPart) / freq.QuadPart);
+		log_debug("[DBG] [PROF] [CLOUDS] Noise built in %0.1f ms (blue noise: %0.1f ms) %s; this frame waited %0.1f ms "
+			"for it and uploaded it in %0.1f ms", d->ms, d->blueNoiseMs, worker ? "on a worker thread" : "on this thread",
+			worker ? 1000.0 * (tw.QuadPart - t0.QuadPart) / freq.QuadPart : 0.0,
+			1000.0 * (t1.QuadPart - tw.QuadPart) / freq.QuadPart);
+		delete d;
 	}
 	*baseSRV = s_baseSRV.Get();
 	*detailSRV = s_detailSRV.Get();

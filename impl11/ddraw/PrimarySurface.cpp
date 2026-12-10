@@ -8723,6 +8723,24 @@ static void ReleaseCloudsLowResTarget(CloudsLowResTarget& t)
 	t.srv.Release();
 }
 
+void ReleaseCloudsResources()
+{
+	CloudsLowResBuffers& b = s_cloudsLowRes;
+	if (b.color.tex != nullptr)
+		log_debug("[DBG] [PROF] [CLOUDS] No clouds in this mission: released the %ux%u%s march buffers and the noise",
+			b.width, b.height, b.vr ? " x 2" : "");
+	ReleaseCloudsLowResTarget(b.color);
+	ReleaseCloudsLowResTarget(b.depth[0]);
+	ReleaseCloudsLowResTarget(b.depth[1]);
+	ReleaseCloudsLowResTarget(b.history[0]);
+	ReleaseCloudsLowResTarget(b.history[1]);
+	// The next mission with clouds creates them again (a new generation: the temporal filter's
+	// history starts over)
+	b.width = b.height = 0;
+	b.failed = false;
+	ReleaseCloudsNoise();
+}
+
 static bool GetCloudsLowResBuffers(DeviceResources* resources, UINT width, UINT height)
 {
 	CloudsLowResBuffers& b = s_cloudsLowRes;

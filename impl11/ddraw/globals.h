@@ -310,7 +310,7 @@ extern float* g_cachedFOVDist; /*= (float *)0x8B94BC;*/ // cached FOV dist / 512
 
 extern float g_fCurrentShipFocalLength, g_fCurrentShipLargeFocalLength, g_fVR_FOV;
 extern float g_fDebugFOVscale, g_fDebugYCenter;
-extern bool g_bCustomFOVApplied, g_bLastFrameWasExterior;
+extern bool g_bCustomFOVApplied, g_bCustomFOVReady, g_bLastFrameWasExterior;
 extern float g_fRealHorzFOV, g_fRealVertFOV;
 
 extern SharedMem<SharedMemDataCockpitLook> g_SharedMemCockpitLook;

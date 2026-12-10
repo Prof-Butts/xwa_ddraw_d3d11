@@ -523,6 +523,10 @@ int MakeKeyFromGroupIdImageId(int groupId, int imageId);
 float g_fCurrentShipFocalLength = 0.0f; // Gets populated from the current DC "xwahacker_fov" file (if one is provided).
 float g_fCurrentShipLargeFocalLength = 0.0f; // Gets populated from the current "xwahacker_large_fov" DC file (if one is provided).
 bool g_bCustomFOVApplied = false;  // Becomes true in PrimarySurface::Flip once the custom FOV has been applied. Reset to false in DeviceResources::OnSizeChanged
+// True once the custom FOV has been applied since the last resolution change. Unlike g_bCustomFOVApplied, it
+// isn't cleared when the FOV is only being re-applied (cockpit toggles, FOV hotkeys, Ctrl+V): the projection
+// is still valid then, so the effects that need it (the clouds) don't have to skip a frame.
+bool g_bCustomFOVReady = false;
 bool g_bLastFrameWasExterior = false; // Keeps track of the state of the exterior camera on the last frame
 /*
 The current ship-heading + viewmatrix transform. Transforms from XWA's 3D (forward = Y+) into Shader system (forward = Z+)

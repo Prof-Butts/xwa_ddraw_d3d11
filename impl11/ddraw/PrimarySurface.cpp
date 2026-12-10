@@ -12650,6 +12650,7 @@ HRESULT PrimarySurface::Flip(
 				*g_rawFOVDist = (uint32_t)*g_fRawFOVDist;
 				//g_bYCenterHasBeenFixed = false; // Force the recomputation of YCenter when a mission loads
 				g_bCustomFOVApplied = false;
+				g_bCustomFOVReady = false;
 
 				// Compute the metric scale factor conversion
 				g_fOBJCurMetricScale = g_fCurInGameHeight * g_fOBJGlobalMetricMult / (SHADOW_OBJ_SCALE * 3200.0f);
@@ -13483,8 +13484,10 @@ HRESULT PrimarySurface::Flip(
 
 			// The volumetric clouds, right after the scene's lighting: they belong to the 3D scene, so
 			// everything composited after this point (the sun flare, FXAA, the brackets and their text,
-			// the reticle, the speed trails and the HUD) stays on top of them
-			if (g_bCustomFOVApplied && !*g_playerInHangar && !g_bMapMode &&
+			// the reticle, the speed trails and the HUD) stays on top of them.
+			// g_bCustomFOVReady, not g_bCustomFOVApplied: the latter is also cleared to re-apply the same
+			// FOV (e.g. when "." toggles the cockpit), and the clouds would vanish for that frame.
+			if (g_bCustomFOVReady && !*g_playerInHangar && !g_bMapMode &&
 				(g_HyperspacePhaseFSM == HS_INIT_ST || g_HyperspacePhaseFSM == HS_POST_HYPER_EXIT_ST) &&
 				g_iPresentCounter > PLAYERDATATABLE_MIN_SAFE_FRAME)
 			{
@@ -13732,7 +13735,7 @@ HRESULT PrimarySurface::Flip(
 			}
 
 			// TEMPORARY (fog, step 2): the world-anchored test grid (Ctrl+Alt+B)
-			if (g_bFogGridTest && g_bCustomFOVApplied && !*g_playerInHangar && !g_bMapMode &&
+			if (g_bFogGridTest && g_bCustomFOVReady && !*g_playerInHangar && !g_bMapMode &&
 				(g_HyperspacePhaseFSM == HS_INIT_ST || g_HyperspacePhaseFSM == HS_POST_HYPER_EXIT_ST) &&
 				FlyByCameraTime == 0)
 			{
@@ -14289,6 +14292,7 @@ HRESULT PrimarySurface::Flip(
 				} // switch
 
 				g_bCustomFOVApplied = true; // Becomes false in OnSizeChanged()
+				g_bCustomFOVReady = true;
 				ComputeHyperFOVParams();
 			}
 

@@ -1774,6 +1774,7 @@ HRESULT DeviceResources::OnSizeChanged(HWND hWnd, DWORD dwWidth, DWORD dwHeight)
 	g_bPrevPlayerInHangar = false;
 	// Reset the FOV application flag
 	g_bCustomFOVApplied = false;
+	g_bCustomFOVReady = false; // The projection isn't valid until the FOV is applied again
 	// Force the recomputation of y_center for the next cockpit
 	g_bYCenterHasBeenFixed = false;
 	// Reset scene variables

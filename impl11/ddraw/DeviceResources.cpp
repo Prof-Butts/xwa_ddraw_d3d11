@@ -123,6 +123,9 @@
 #include "../Debug/CloudsUpsampleVR.h"
 #include "../Debug/CloudsTemporal.h"
 #include "../Debug/CloudsTemporalVR.h"
+#include "../Debug/CloudsEmitterTiles.h"
+#include "../Debug/CloudsEmitterTilesVR.h"
+#include "../Debug/CloudsEmitterSelect.h"
 #include "../Debug/GTAOBitmask.h"
 #include "../Debug/GTAOBitmaskVR.h"
 #include "../Debug/GIDenoise.h"
@@ -245,6 +248,9 @@
 #include "../Release/CloudsUpsampleVR.h"
 #include "../Release/CloudsTemporal.h"
 #include "../Release/CloudsTemporalVR.h"
+#include "../Release/CloudsEmitterTiles.h"
+#include "../Release/CloudsEmitterTilesVR.h"
+#include "../Release/CloudsEmitterSelect.h"
 #include "../Release/GTAOBitmask.h"
 #include "../Release/GTAOBitmaskVR.h"
 #include "../Release/GIDenoise.h"
@@ -4761,6 +4767,15 @@ HRESULT DeviceResources::LoadMainResources()
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsTemporalVR, sizeof(g_CloudsTemporalVR), nullptr, &_cloudsTemporalPS_VR)))
 		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTiles, sizeof(g_CloudsEmitterTiles), nullptr, &_cloudsEmitterTilesCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTilesVR, sizeof(g_CloudsEmitterTilesVR), nullptr, &_cloudsEmitterTilesCS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterSelect, sizeof(g_CloudsEmitterSelect), nullptr, &_cloudsEmitterSelectCS)))
+		return hr;
 
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))
 		return hr;
@@ -5332,6 +5347,15 @@ HRESULT DeviceResources::LoadResources()
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsTemporalVR, sizeof(g_CloudsTemporalVR), nullptr, &_cloudsTemporalPS_VR)))
 		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTiles, sizeof(g_CloudsEmitterTiles), nullptr, &_cloudsEmitterTilesCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTilesVR, sizeof(g_CloudsEmitterTilesVR), nullptr, &_cloudsEmitterTilesCS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterSelect, sizeof(g_CloudsEmitterSelect), nullptr, &_cloudsEmitterSelectCS)))
+		return hr;
 
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))
 		return hr;
@@ -5672,8 +5696,8 @@ HRESULT DeviceResources::LoadResources()
 		return hr;
 
 	// Volumetric clouds
-	constantBufferDesc.ByteWidth = 832;
-	static_assert(sizeof(CloudsCBuffer) == 832, "sizeof(CloudsCBuffer) must be 832");
+	constantBufferDesc.ByteWidth = 848;
+	static_assert(sizeof(CloudsCBuffer) == 848, "sizeof(CloudsCBuffer) must be 848");
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_cloudsConstantBuffer)))
 		return hr;
 

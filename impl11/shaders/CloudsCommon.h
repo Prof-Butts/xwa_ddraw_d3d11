@@ -29,6 +29,9 @@
 Texture3D texBase   : register(t1); // The base shape, equalized to 0..1
 Texture3D texDetail : register(t2); // The detail (Worley), 0..1
 Texture2D<float> texBlueNoise : register(t3); // 64 x 64 blue noise, 0..1, tiled over the screen
+#include "CloudsEmitterDefs.h"
+// The cloud emitters' lights (CloudsEmittersCommon.h), when emitterLights is 1
+StructuredBuffer<CloudEmitterLight> cloudEmitters : register(t4);
 SamplerState samWrap : register(s0); // Trilinear, wrap
 
 #include "WorldRayCommon.h"
@@ -36,6 +39,10 @@ SamplerState samWrap : register(s0); // Trilinear, wrap
 #include "shading_system.h" // b4: the lasers', explosions' and light emitters' lights (LightPoint*, num_lasers)
 
 #define CLOUDS_MAX_LIGHT_STEPS 8
+// The dynamic lights' slots in the light mask: the lasers and explosions (LightPoint*) in 0..15,
+// the cloud emitters in 16..31
+#define CLOUD_EMITTER_SLOT MAX_CB_POINT_LIGHTS
+#define CLOUD_LIGHT_SLOTS (MAX_CB_POINT_LIGHTS + CLOUD_EMITTER_LIGHTS)
 
 // The lasers' light fades with their distance to the camera, as in ComputeDynamicLights()
 // (PBRAddV2Common.h): quickly for the cockpit flash, slowly for distant lasers
@@ -210,34 +217,61 @@ bool RayConeSpan(float3 P, float3 dirNeg, float3 coneDir, float coneCos, out flo
 	return true;
 }
 
+// The part [lo, hi] of the view ray t * dirNeg inside a sphere around P, clipped to lo, hi.
+// False if the ray misses it.
+bool RaySphereSpan(float3 P, float3 dirNeg, float rangeSqr, inout float lo, inout float hi)
+{
+	const float tc = dot(P, dirNeg);      // Where the ray passes closest to the light
+	const float h2 = dot(P, P) - tc * tc; // How close, squared
+	if (h2 >= rangeSqr)
+		return false;
+	const float halfChord = sqrt(rangeSqr - h2);
+	lo = max(lo, tc - halfChord);
+	hi = min(hi, tc + halfChord);
+	return hi > lo;
+}
+
 // The dynamic lights this pixel's ray passes through between tStart and tEnd, as a bit mask
-// (num_lasers <= 16), and for each one the part [lo, hi] of the ray that its light reaches:
-// inside its range (a sphere) and, for a spotlight, its cone. span is where any of them does.
-// Computed once per pixel, so each step only looks at those lights, and only where they reach.
-uint DynamicLightSpans(float3 dirNeg, float tStart, float tEnd, out float2 lightSpan[MAX_CB_POINT_LIGHTS], out float2 span)
+// (the lasers and explosions in the bits 0..15, the cloud emitters in 16..31), and for each one
+// the part [lo, hi] of the ray that its light reaches: inside its range (a sphere) and, for a
+// spotlight, its cone. span is where any of them does. Computed once per pixel, so each step
+// only looks at those lights, and only where they reach.
+uint DynamicLightSpans(float3 dirNeg, float tStart, float tEnd, bool lasers, bool emitters,
+	out float2 lightSpan[CLOUD_LIGHT_SLOTS], out float2 span)
 {
 	uint mask = 0;
 	span = float2(1e30, -1e30);
+	[unroll]
+	for (int k = 0; k < CLOUD_LIGHT_SLOTS; k++)
+		lightSpan[k] = 0.0;
+	// The cloud emitters: point lights with a range
+	if (emitters)
+	{
+		[loop]
+		for (uint e = 0; e < CLOUD_EMITTER_LIGHTS; e++)
+		{
+			const float4 Pr = cloudEmitters[e].posRangeSqr;
+			float lo = tStart, hi = tEnd;
+			if (Pr.w <= 0.0 || !RaySphereSpan(Pr.xyz, dirNeg, Pr.w, lo, hi))
+				continue;
+			lightSpan[CLOUD_EMITTER_SLOT + e] = float2(lo, hi);
+			span = float2(min(span.x, lo), max(span.y, hi));
+			mask |= 1u << (CLOUD_EMITTER_SLOT + e);
+		}
+	}
+	if (!lasers)
+		return mask;
 	[loop]
 	for (uint i = 0; i < MAX_CB_POINT_LIGHTS; i++)
 	{
-		lightSpan[i] = 0.0;
 		if (i >= num_lasers)
 			continue;
 		const float3 P = LightPoint[i].xyz;
 		float lo = tStart, hi = tEnd;
 		// Its range
 		const float rangeSqr = LightPointColor[i].w; // 0: no limit
-		if (rangeSqr > 0.0)
-		{
-			const float tc = dot(P, dirNeg);            // Where the ray passes closest to the light
-			const float h2 = dot(P, P) - tc * tc;       // How close, squared
-			if (h2 >= rangeSqr)
-				continue;
-			const float halfChord = sqrt(rangeSqr - h2);
-			lo = max(lo, tc - halfChord);
-			hi = min(hi, tc + halfChord);
-		}
+		if (rangeSqr > 0.0 && !RaySphereSpan(P, dirNeg, rangeSqr, lo, hi))
+			continue;
 		// Its cone. Wider cones (coneCos < 0) aren't convex: only their range is used.
 		const float coneCos = LightPointDirection[i].w;
 		if (coneCos > 0.0)
@@ -266,11 +300,13 @@ uint DynamicLightSpans(float3 dirNeg, float tStart, float tEnd, out float2 light
 //   lasers, 1 / (1 + k d^2): the same, with h^2 + 1 / k, times 1 / k
 // where tc is where the ray passes closest to the light and h how close. The step is clipped
 // to the light's range (instead of ComputeDynamicLights()' fade to 0 there, where the light is
-// already too faint to see) and to its cone (DynamicLightSpans()). The cone, the phase and the transmittance are taken where the
-// step passes closest to the light.
-float3 DynamicLightsOverStep(uint mask, float2 lightSpan[MAX_CB_POINT_LIGHTS], float3 dirNeg, float t0, float t1, float sigma)
+// already too faint to see) and to its cone (DynamicLightSpans()). The cone, the phase and the
+// transmittance are taken where the step passes closest to the light.
+// The cloud emitters (the slots from CLOUD_EMITTER_SLOT on) are falloff / d^2 lights with their
+// own strength (EmitterStrength, already in their color), not DynamicLightStrength.
+float3 DynamicLightsOverStep(uint mask, float2 lightSpan[CLOUD_LIGHT_SLOTS], float3 dirNeg, float t0, float t1, float sigma)
 {
-	float3 sum = 0.0;
+	float3 sum = 0.0, emitted = 0.0;
 	uint m = mask;
 	[loop]
 	while (m != 0)
@@ -281,6 +317,19 @@ float3 DynamicLightsOverStep(uint mask, float2 lightSpan[MAX_CB_POINT_LIGHTS], f
 		const float a = max(t0, lightSpan[i].x), b = min(t1, lightSpan[i].y);
 		if (b <= a)
 			continue;
+		if (i >= CLOUD_EMITTER_SLOT)
+		{
+			const CloudEmitterLight e = cloudEmitters[i - CLOUD_EMITTER_SLOT];
+			const float3 Pe = e.posRangeSqr.xyz;
+			const float tce = dot(Pe, dirNeg);
+			// Within a meter of the light, its light stops growing (h >= 1)
+			const float he = sqrt(max(dot(Pe, Pe) - tce * tce, 1.0));
+			const float integralE = (atan((b - tce) / he) - atan((a - tce) / he)) / he;
+			const float tme = clamp(tce, a, b);
+			const float3 Le = normalize(Pe - tme * dirNeg);
+			emitted += exp(-sigma * (tme - t0)) * integralE * Phase(dot(dirNeg, Le), phaseG) * e.color.rgb;
+			continue;
+		}
 		const float3 P = LightPoint[i].xyz;
 		const float tc = dot(P, dirNeg);
 		const float h2 = max(dot(P, P) - tc * tc, 0.0);
@@ -322,7 +371,7 @@ float3 DynamicLightsOverStep(uint mask, float2 lightSpan[MAX_CB_POINT_LIGHTS], f
 		const float cloudStrength = dynamicLightCloudStrength[i >> 2][i & 3];
 		sum += exp(-sigma * (tm - t0)) * integral * cone * cloudStrength * Phase(dot(dirNeg, L), phaseG) * LightPointColor[i].rgb;
 	}
-	return laser_light_intensity * dynamicLightStrength * sum;
+	return laser_light_intensity * dynamicLightStrength * sum + emitted;
 }
 
 #define CLOUDS_MAX_STEPS 128
@@ -403,17 +452,10 @@ CloudsOutput main(PixelShaderInput input)
 		return NoClouds(tSurface);
 
 	// The dynamic lights this pixel's ray passes through, and where they reach along it
-	float2 lightSpan[MAX_CB_POINT_LIGHTS];
+	float2 lightSpan[CLOUD_LIGHT_SLOTS];
 	float2 lightsSpan = float2(1e30, -1e30);
-	uint lightMask = 0;
-	if (num_lasers > 0 && dynamicLightStrength > 0.0)
-		lightMask = DynamicLightSpans(dvNeg, tStart, tEnd, lightSpan, lightsSpan);
-	else
-	{
-		[unroll]
-		for (int k = 0; k < MAX_CB_POINT_LIGHTS; k++)
-			lightSpan[k] = 0.0;
-	}
+	const uint lightMask = DynamicLightSpans(dvNeg, tStart, tEnd, num_lasers > 0 && dynamicLightStrength > 0.0,
+		emitterLights > 0.5, lightSpan, lightsSpan);
 
 	// The samples are spread quadratically, t = tStart + len * u^2: dense near the camera (or
 	// where the clouds start), where the clouds cover the most pixels, and sparse far away. len

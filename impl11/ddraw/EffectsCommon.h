@@ -607,6 +607,11 @@ typedef struct CloudsCBufferStruct {
 	float historyValid;        // 1: the history holds the previous frame
 	float temporalUnused;
 	// 832 bytes
+	// The cloud emitters (CloudsEmittersCommon.h)
+	float emitterLights;       // 1: the emitter lights (t4 in the march) light the clouds
+	float emitterStrength;     // EmitterStrength, with the built-in scale
+	float emitterUnused[2];
+	// 848 bytes
 } CloudsCBuffer;
 
 // A light for the clouds: XWA's global lights, as the ships are lit (Clouds.cpp)

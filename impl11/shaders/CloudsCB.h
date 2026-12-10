@@ -89,6 +89,11 @@ cbuffer ConstantBuffer : register(b13)
 	float  historyValid;   // 1: the history holds the previous frame
 	float  temporalUnused;
 	// 832 bytes
+	// The cloud emitters (CloudsEmittersCommon.h)
+	float  emitterLights;   // 1: the emitter lights (t4 in the march) light the clouds
+	float  emitterStrength; // EmitterStrength, with the built-in scale
+	float2 emitterUnused;
+	// 848 bytes
 };
 
 struct PixelShaderInput

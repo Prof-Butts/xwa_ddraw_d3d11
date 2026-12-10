@@ -8723,9 +8723,108 @@ static void ReleaseCloudsLowResTarget(CloudsLowResTarget& t)
 	t.srv.Release();
 }
 
+// The cloud emitters' buffers (CloudsEmittersCommon.h): the tiles' light, and the lights the
+// march reads (t4). Both are structured buffers of 32-byte elements (CloudEmitterTile,
+// CloudEmitterLight in CloudsEmitterDefs.h).
+constexpr UINT CLOUD_EMITTER_TILES = 16 * 9; // EMITTER_TILES_X * EMITTER_TILES_Y
+constexpr UINT CLOUD_EMITTER_LIGHTS = 16;    // CLOUD_EMITTER_LIGHTS
+static struct CloudsEmitterBuffers
+{
+	ComPtr<ID3D11Buffer> tiles, lights;
+	ComPtr<ID3D11UnorderedAccessView> tilesUAV, lightsUAV;
+	ComPtr<ID3D11ShaderResourceView> tilesSRV, lightsSRV;
+	bool failed = false;
+} s_cloudsEmitters;
+
+static bool CreateCloudsStructuredBuffer(ID3D11Device* device, UINT count, UINT stride, ComPtr<ID3D11Buffer>& buf,
+	ComPtr<ID3D11UnorderedAccessView>& uav, ComPtr<ID3D11ShaderResourceView>& srv)
+{
+	D3D11_BUFFER_DESC desc = {};
+	desc.ByteWidth = count * stride;
+	desc.Usage = D3D11_USAGE_DEFAULT;
+	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+	desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+	desc.StructureByteStride = stride;
+	if (FAILED(device->CreateBuffer(&desc, nullptr, buf.GetAddressOf())))
+		return false;
+	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
+	uavDesc.Format = DXGI_FORMAT_UNKNOWN;
+	uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+	uavDesc.Buffer.NumElements = count;
+	if (FAILED(device->CreateUnorderedAccessView(buf.Get(), &uavDesc, uav.GetAddressOf())))
+		return false;
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+	srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+	srvDesc.Buffer.NumElements = count;
+	return SUCCEEDED(device->CreateShaderResourceView(buf.Get(), &srvDesc, srv.GetAddressOf()));
+}
+
+static void ReleaseCloudsEmitterBuffers()
+{
+	CloudsEmitterBuffers& e = s_cloudsEmitters;
+	e.tilesSRV.Release(); e.tilesUAV.Release(); e.tiles.Release();
+	e.lightsSRV.Release(); e.lightsUAV.Release(); e.lights.Release();
+	e.failed = false;
+}
+
+// The cloud emitters' two compute passes (CloudsEmittersCommon.h): the tiles' light, then the
+// brightest tiles as lights. Needs the clouds' constant buffer (b13) and the shading system's
+// (b4) already filled, and the positions resolved. Returns the lights for the march's t4, or
+// null if they couldn't be made.
+static ID3D11ShaderResourceView* RenderCloudsEmitters(DeviceResources* resources)
+{
+	CloudsEmitterBuffers& e = s_cloudsEmitters;
+	ID3D11ComputeShader* tilesCS = g_bUseSteamVR ? resources->_cloudsEmitterTilesCS_VR.Get() : resources->_cloudsEmitterTilesCS.Get();
+	ID3D11ComputeShader* selectCS = resources->_cloudsEmitterSelectCS.Get();
+	if (tilesCS == nullptr || selectCS == nullptr || e.failed)
+		return nullptr;
+	if (e.lightsSRV == nullptr)
+	{
+		auto& device = resources->_d3dDevice;
+		if (!CreateCloudsStructuredBuffer(device, CLOUD_EMITTER_TILES, 32, e.tiles, e.tilesUAV, e.tilesSRV) ||
+			!CreateCloudsStructuredBuffer(device, CLOUD_EMITTER_LIGHTS, 32, e.lights, e.lightsUAV, e.lightsSRV))
+		{
+			log_debug("[DBG] [PROF] [CLOUDS] Could not create the emitters' buffers");
+			ReleaseCloudsEmitterBuffers();
+			e.failed = true;
+			return nullptr;
+		}
+	}
+
+	auto& context = resources->_d3dDeviceContext;
+	resources->BeginAnnotatedEvent(L"CloudsEmitters");
+	// t0: the positions, t1: the color buffer (the scene's colors before the lighting: the
+	// lighting pass renders into the offscreen buffer, and its resolve isn't updated before the
+	// clouds), t2: the shading system's mask, t3: the material mask
+	ID3D11ShaderResourceView* srvs[4] = { resources->_depthBufSRV.Get(), resources->_offscreenAsInputShaderResourceView.Get(),
+		resources->_ssMaskSRV.Get(), resources->_ssaoMaskSRV.Get() };
+	ID3D11ShaderResourceView* nullSRVs[4] = { nullptr, nullptr, nullptr, nullptr };
+	ID3D11UnorderedAccessView* nullUAV = nullptr;
+	context->CSSetConstantBuffers(4, 1, resources->_shadingSysBuffer.GetAddressOf());
+	context->CSSetConstantBuffers(13, 1, resources->_cloudsConstantBuffer.GetAddressOf());
+	context->CSSetShaderResources(0, 4, srvs);
+	context->CSSetUnorderedAccessViews(0, 1, e.tilesUAV.GetAddressOf(), nullptr);
+	context->CSSetShader(tilesCS, nullptr, 0);
+	context->Dispatch(16, 9, 1); // EMITTER_TILES_X, EMITTER_TILES_Y
+	context->CSSetShaderResources(0, 4, nullSRVs);
+	context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
+	// The selection
+	context->CSSetShaderResources(0, 1, e.tilesSRV.GetAddressOf());
+	context->CSSetUnorderedAccessViews(0, 1, e.lightsUAV.GetAddressOf(), nullptr);
+	context->CSSetShader(selectCS, nullptr, 0);
+	context->Dispatch(1, 1, 1);
+	context->CSSetShaderResources(0, 1, nullSRVs);
+	context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
+	context->CSSetShader(nullptr, nullptr, 0);
+	resources->EndAnnotatedEvent();
+	return e.lightsSRV.Get();
+}
+
 void ReleaseCloudsResources()
 {
 	CloudsLowResBuffers& b = s_cloudsLowRes;
+	ReleaseCloudsEmitterBuffers();
 	if (b.color.tex != nullptr)
 		log_debug("[DBG] [PROF] [CLOUDS] No clouds in this mission: released the %ux%u%s march buffers and the noise",
 			b.width, b.height, b.vr ? " x 2" : "");
@@ -9006,10 +9105,30 @@ void PrimarySurface::RenderClouds()
 	// b4: the shading system's lights. The clouds read the lasers', explosions' and light
 	// emitters' lights from it (LightPoint*, num_lasers), as the lighting pass does.
 	resources->InitPSConstantShadingSystem(resources->_shadingSysBuffer.GetAddressOf(), &g_ShadingSys_PSBuffer);
+	// The cloud emitters (Emitters): their lights, for the march's t4. They need the positions
+	// first, so they're resolved here instead of in the march's pass.
+	bool bPositionsResolved = false;
+	ID3D11ShaderResourceView* marchSRVs[4] = { srvs[0], srvs[1], srvs[2], nullptr };
+	if (cb.emitterLights > 0.5f)
+	{
+		auto& context = resources->_d3dDeviceContext;
+		context->ResolveSubresource(resources->_depthBufAsInput, 0, resources->_depthBuf, 0, AO_DEPTH_BUFFER_FORMAT);
+		if (g_bUseSteamVR)
+			context->ResolveSubresource(resources->_depthBufAsInput, D3D11CalcSubresource(0, 1, 1),
+				resources->_depthBuf, D3D11CalcSubresource(0, 1, 1), AO_DEPTH_BUFFER_FORMAT);
+		bPositionsResolved = true;
+		marchSRVs[3] = RenderCloudsEmitters(resources);
+		if (marchSRVs[3] == nullptr)
+		{
+			// No emitter lights: the march mustn't read them
+			cb.emitterLights = 0.0f;
+			resources->InitPSConstantBufferClouds(&cb);
+		}
+	}
 	// The march, into the low-resolution buffers: the color and the cloud's depth
 	resources->BeginAnnotatedEvent(L"CloudsMarch");
-	DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, srvs, 3, sampler,
-		s_cloudsLowRes.color.rtv.Get(), lowWidth, lowHeight, true, s_cloudsLowRes.depth[nextHistory].rtv.Get());
+	DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, marchSRVs, 4, sampler,
+		s_cloudsLowRes.color.rtv.Get(), lowWidth, lowHeight, !bPositionsResolved, s_cloudsLowRes.depth[nextHistory].rtv.Get());
 	resources->EndAnnotatedEvent();
 	// The temporal filter, at the same resolution
 	if (bTemporal)

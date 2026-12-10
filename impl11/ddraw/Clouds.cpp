@@ -12,6 +12,8 @@
  *   Region1AmbientStrength = 1.0        ; Multiplies the scene's ambient light (pbr_ambient * pbr_ambient_color)
  *   Region1ForwardScattering = 0.5      ; 0..1: how bright the clouds get when looking toward the sun
  *   Region1DynamicLightStrength = 10.0  ; How strongly lasers, explosions and light-emitting materials light the clouds (0: off)
+ *   Region1Emitters   = 0               ; 1: the illuminated texels on the screen (engine glows, windows, lights) light the clouds
+ *   Region1EmitterStrength = 1.0        ; How strongly they do
  *   Region1Size       = 400             ; m: the size of the cloud shapes
  *   Region1Opacity    = 0.6             ; 0..1: how much light 100 m of full-density cloud blocks
  *   Region1Coverage   = 0.35            ; 0..1: the fraction of space that is cloud
@@ -57,6 +59,8 @@ namespace
 		float ambientStrength = 1.0f;
 		float forwardScattering = 0.5f;
 		float dynamicLightStrength = 10.0f;
+		bool  emitters = false;        // The cloud emitters (CloudsEmittersCommon.h)
+		float emitterStrength = 1.0f;
 		float size = 400.0f;
 		float opacity = 0.6f;
 		float coverage = 0.35f;
@@ -146,6 +150,8 @@ namespace
 		s.ambientStrength = max(0.0f, GetFloat(lines, region, "AmbientStrength", def.ambientStrength));
 		s.forwardScattering = min(max(GetFloat(lines, region, "ForwardScattering", def.forwardScattering), 0.0f), 1.0f);
 		s.dynamicLightStrength = max(0.0f, GetFloat(lines, region, "DynamicLightStrength", def.dynamicLightStrength));
+		s.emitters = GetFloat(lines, region, "Emitters", def.emitters ? 1.0f : 0.0f) != 0.0f;
+		s.emitterStrength = max(0.0f, GetFloat(lines, region, "EmitterStrength", def.emitterStrength));
 		s.size       = max(1.0f, GetFloat(lines, region, "Size", def.size));
 		s.opacity    = min(max(GetFloat(lines, region, "Opacity", def.opacity), 0.0f), 0.9999f);
 		s.coverage   = min(max(GetFloat(lines, region, "Coverage", def.coverage), 0.0f), 1.0f);
@@ -226,10 +232,11 @@ namespace
 			const CloudRegionSettings& s = s_regions[i];
 			if (s.enabled)
 				log_debug("[DBG] [PROF] [CLOUDS] %s, region %d: Downsample %d (1/%d resolution), Steps %0.0f, LightSteps %0.0f, "
-					"BlueNoise %d, Temporal %d (weight %0.2f); size %0.0f m, coverage %0.2f, opacity %0.2f, range %0.0f m",
+					"BlueNoise %d, Temporal %d (weight %0.2f); size %0.0f m, coverage %0.2f, opacity %0.2f, range %0.0f m; "
+					"Emitters %d (strength %0.2f)",
 					mission.c_str(), i, s.downsample, s.downsample, s.steps, s.lightSteps, (int)s.blueNoise,
 					(int)s.temporal, s.temporalWeight,
-					s.size, s.coverage, s.opacity, s.range);
+					s.size, s.coverage, s.opacity, s.range, (int)s.emitters, s.emitterStrength);
 			if (s.enabled && s.fade)
 				log_debug("[DBG] [PROF] [CLOUDS] region %d layers: axis %0.3f, %0.3f, %0.3f, fade %0.0f..%0.0f m, upper coverage %0.2f, "
 					"upper opacity %0.2f", i, s.fadeAxis[0], s.fadeAxis[1], s.fadeAxis[2], s.fadeStart, s.fadeEnd,
@@ -575,6 +582,12 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 	cb.lightDist = 2.0f * s.size;
 	cb.phaseG = 0.85f * s.forwardScattering;
 	cb.dynamicLightStrength = s.dynamicLightStrength;
+	// The cloud emitters. Their light is the texels' 8-bit color times their area: real lights
+	// are much brighter than that, so EmitterStrength 1 is this much.
+	constexpr float EMITTER_BASE_STRENGTH = 25.0f;
+	cb.emitterLights = (s.emitters && s.emitterStrength > 0.0f) ? 1.0f : 0.0f;
+	cb.emitterStrength = s.emitterStrength * EMITTER_BASE_STRENGTH;
+	cb.emitterUnused[0] = cb.emitterUnused[1] = 0.0f;
 
 	// The layers. The altitude is computed in double precision from the camera's real position
 	// (the drift moves the cloud shapes, not the layers).

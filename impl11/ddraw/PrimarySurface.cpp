@@ -2566,6 +2566,11 @@ static bool MergeDynamicLights(VectorColor& a, const VectorColor& b)
 	return true;
 }
 
+// All the dynamic lights that SetLights() kept this frame, nearest first, for the light clusters
+// (BuildLightClusters()). The first MAX_CB_POINT_LIGHTS also go to g_ShadingSys_PSBuffer.
+static DynamicLightGPU g_DynamicLights[MAX_DYNAMIC_LIGHTS];
+static int g_iNumDynamicLights = 0;
+
 // The clouds-only strength (light_cloud_strength) of each light in g_ShadingSys_PSBuffer.LightPoint*
 // (SetLights() fills it, RenderClouds() reads it)
 static float g_fDynamicLightCloudStrength[MAX_CB_POINT_LIGHTS] = {};
@@ -3005,8 +3010,8 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 		const bool bLightRanges = bPBRShadingV2 || g_bLegacyLaserLightRange;
 		const float rangeIntensity = bPBRShadingV2 ? g_fPBRLaserLightIntensity : g_fLaserLightIntensity;
 		const float rangeExposure = bPBRShadingV2 ? g_fPBRExposure : g_fExposure;
-		VectorColor lights[MAX_CB_POINT_LIGHTS];
-		float rangeSqr[MAX_CB_POINT_LIGHTS];
+		static VectorColor lights[MAX_DYNAMIC_LIGHTS];
+		static float rangeSqr[MAX_DYNAMIC_LIGHTS];
 		int num_lasers = 0;
 		for (i = 0; i < g_LaserList._size; i++) {
 			const VectorColor& light = g_LaserList._elems[i];
@@ -3025,6 +3030,27 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 		// The ranges, after merging; 0: no limit
 		for (i = 0; i < num_lasers; i++)
 			rangeSqr[i] = bLightRanges ? GetDynamicLightRangeSqr(lights[i], rangeIntensity, rangeExposure) : 0.0f;
+		// All of them, nearest first, for the light clusters (LightClustersDefs.h)
+		g_iNumDynamicLights = num_lasers;
+		for (i = 0; i < num_lasers; i++) {
+			DynamicLightGPU& d = g_DynamicLights[i];
+			d.posFalloff[0] = lights[i].P.x;
+			d.posFalloff[1] = lights[i].P.y;
+			d.posFalloff[2] = -lights[i].P.z;
+			d.posFalloff[3] = lights[i].falloff;
+			d.colorRangeSqr[0] = lights[i].col.x;
+			d.colorRangeSqr[1] = lights[i].col.y;
+			d.colorRangeSqr[2] = lights[i].col.z;
+			d.colorRangeSqr[3] = rangeSqr[i];
+			d.dirConeCos[0] = lights[i].dir.x;
+			d.dirConeCos[1] = lights[i].dir.y;
+			d.dirConeCos[2] = lights[i].dir.z;
+			d.dirConeCos[3] = lights[i].angle;
+			d.extra[0] = lights[i].cloudStrength;
+			d.extra[1] = d.extra[2] = d.extra[3] = 0.0f;
+		}
+		// The shading system's constant buffer: the first (the nearest) MAX_CB_POINT_LIGHTS
+		num_lasers = min(num_lasers, MAX_CB_POINT_LIGHTS);
 		g_ShadingSys_PSBuffer.num_lasers = num_lasers;
 		for (i = 0; i < num_lasers; i++) {
 			// Set the lights from the lasers
@@ -3049,7 +3075,10 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 		}
 	}
 	else
+	{
 		g_ShadingSys_PSBuffer.num_lasers = 0;
+		g_iNumDynamicLights = 0;
+	}
 	
 	if (g_bDumpSSAOBuffers) 
 	{
@@ -8972,6 +9001,127 @@ static void FillCloudsTemporalCB(CloudsCBuffer& cb, int region, const int camPos
  * the upscale (CloudsUpsample.hlsl), which blends it over the offscreen buffer as premultiplied
  * alpha, guided by the depth so that the ships' edges stay sharp. Flat and SteamVR.
  */
+// ---- The dynamic lights' clusters (LightClustersDefs.h) ----
+// Every dynamic light that SetLights() kept (up to MAX_DYNAMIC_LIGHTS) goes to a GPU buffer, and
+// LightClustersBuild.hlsl lists, for each cluster of the view (tiles x slices along the view
+// ray, per eye in VR), the lights whose range reaches it.
+constexpr UINT LIGHT_CLUSTERS_X = 32, LIGHT_CLUSTERS_Y = 18, LIGHT_CLUSTERS_Z = 32; // LightClustersDefs.h
+constexpr UINT LIGHT_CLUSTER_STRIDE = 33; // CLUSTER_STRIDE: the count, then MAX_LIGHTS_PER_CLUSTER indices
+static struct LightClusterBuffers
+{
+	ComPtr<ID3D11Buffer> lights; // DynamicLightGPU, rewritten every frame
+	ComPtr<ID3D11ShaderResourceView> lightsSRV;
+	ComPtr<ID3D11Buffer> clusters; // The clusters' light lists (uints), room for both eyes
+	ComPtr<ID3D11UnorderedAccessView> clustersUAV;
+	ComPtr<ID3D11ShaderResourceView> clustersSRV;
+	bool failed = false;
+} s_lightClusters;
+
+static bool CreateLightClusterBuffers(DeviceResources* resources)
+{
+	LightClusterBuffers& b = s_lightClusters;
+	auto& device = resources->_d3dDevice;
+	D3D11_BUFFER_DESC desc = {};
+	desc.ByteWidth = MAX_DYNAMIC_LIGHTS * sizeof(DynamicLightGPU);
+	desc.Usage = D3D11_USAGE_DYNAMIC;
+	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+	desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+	desc.StructureByteStride = sizeof(DynamicLightGPU);
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+	srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+	srvDesc.Buffer.NumElements = MAX_DYNAMIC_LIGHTS;
+	const UINT clusterUints = LIGHT_CLUSTERS_X * LIGHT_CLUSTERS_Y * LIGHT_CLUSTERS_Z * 2 * LIGHT_CLUSTER_STRIDE;
+	return SUCCEEDED(device->CreateBuffer(&desc, nullptr, b.lights.GetAddressOf())) &&
+		SUCCEEDED(device->CreateShaderResourceView(b.lights.Get(), &srvDesc, b.lightsSRV.GetAddressOf())) &&
+		CreateCloudsStructuredBuffer(device, clusterUints, 4, b.clusters, b.clustersUAV, b.clustersSRV);
+}
+
+// Uploads this frame's dynamic lights and builds the clusters. cb gets the view ray's fields and
+// the light count, and stays in _lightClustersConstantBuffer for the passes that read the
+// clusters. False if they couldn't be built.
+static bool BuildLightClusters(DeviceResources* resources, LightClustersCBuffer& cb)
+{
+	LightClusterBuffers& b = s_lightClusters;
+	if (resources->_lightClustersBuildCS == nullptr || b.failed)
+		return false;
+	if (b.clustersSRV == nullptr && !CreateLightClusterBuffers(resources))
+	{
+		log_debug("[DBG] [PROF] [LIGHTS] Could not create the light clusters' buffers");
+		b = LightClusterBuffers();
+		b.failed = true;
+		return false;
+	}
+	cb = {};
+	if (!FillWorldRayCB(cb, resources))
+		return false;
+	const int numLights = min(g_iNumDynamicLights, MAX_DYNAMIC_LIGHTS);
+	cb.numDynamicLights = (float)numLights;
+	cb.clusterDebug = g_bLightClustersDebug ? 1.0f : 0.0f;
+
+	auto& context = resources->_d3dDeviceContext;
+	D3D11_MAPPED_SUBRESOURCE map;
+	if (FAILED(context->Map(b.lights.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map)))
+		return false;
+	memcpy(map.pData, g_DynamicLights, numLights * sizeof(DynamicLightGPU));
+	context->Unmap(b.lights.Get(), 0);
+	context->UpdateSubresource(resources->_lightClustersConstantBuffer.Get(), 0, nullptr, &cb, 0, 0);
+
+	resources->BeginAnnotatedEvent(L"LightClusters");
+	ID3D11UnorderedAccessView* nullUAV = nullptr;
+	ID3D11ShaderResourceView* nullSRV = nullptr;
+	context->CSSetConstantBuffers(13, 1, resources->_lightClustersConstantBuffer.GetAddressOf());
+	context->CSSetShaderResources(0, 1, b.lightsSRV.GetAddressOf());
+	context->CSSetUnorderedAccessViews(0, 1, b.clustersUAV.GetAddressOf(), nullptr);
+	context->CSSetShader(resources->_lightClustersBuildCS.Get(), nullptr, 0);
+	// A thread group is a row of clusters; z: the slices, times the eyes
+	context->Dispatch(1, LIGHT_CLUSTERS_Y, LIGHT_CLUSTERS_Z * (g_bUseSteamVR ? 2 : 1));
+	context->CSSetShaderResources(0, 1, &nullSRV);
+	context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
+	context->CSSetShader(nullptr, nullptr, 0);
+	resources->EndAnnotatedEvent();
+	return true;
+}
+
+// TEMPORARY (Ctrl+Alt+C, developer mode): builds the clusters and draws them as a heat map
+// (LightClustersDebugCommon.h). Every 2 seconds, logs how many dynamic lights there are.
+void PrimarySurface::RenderLightClustersDebug()
+{
+	auto& resources = this->_deviceResources;
+	ID3D11PixelShader* ps = g_bUseSteamVR ? resources->_lightClustersDebugPS_VR.Get() : resources->_lightClustersDebugPS.Get();
+	if (ps == nullptr)
+		return;
+	if ((g_iPresentCounter % 120) == 0)
+	{
+		int cones = 0, unlimited = 0, lasers = 0;
+		float maxRange = 0.0f;
+		for (int i = 0; i < g_iNumDynamicLights; i++)
+		{
+			const DynamicLightGPU& l = g_DynamicLights[i];
+			if (l.dirConeCos[3] != 0.0f) cones++;
+			if (l.posFalloff[3] == 0.0f) lasers++;
+			if (l.colorRangeSqr[3] <= 0.0f) unlimited++;
+			else maxRange = max(maxRange, sqrtf(l.colorRangeSqr[3]));
+		}
+		log_debug("[DBG] [PROF] [LIGHTS] %d dynamic lights this frame (%d of them light the ships): %d lasers, %d cones, "
+			"%d with no range limit; the largest range: %0.0f m. Before the range test and merging: %d offered, %d kept",
+			g_iNumDynamicLights, min(g_iNumDynamicLights, MAX_CB_POINT_LIGHTS), lasers, cones, unlimited, maxRange,
+			g_LaserList._inserts, g_LaserList._size);
+	}
+	SaveContext();
+	LightClustersCBuffer cb;
+	if (BuildLightClusters(resources, cb))
+	{
+		resources->BeginAnnotatedEvent(L"LightClustersDebug");
+		resources->_d3dDeviceContext->PSSetConstantBuffers(13, 1, resources->_lightClustersConstantBuffer.GetAddressOf());
+		ID3D11ShaderResourceView* srvs[1] = { s_lightClusters.clustersSRV.Get() };
+		DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, srvs, 1, nullptr);
+		resources->EndAnnotatedEvent();
+	}
+	RestoreContext();
+}
+
 void PrimarySurface::RenderClouds()
 {
 	auto& resources = this->_deviceResources;
@@ -13630,6 +13780,9 @@ HRESULT PrimarySurface::Flip(
 			{
 				RenderClouds();
 			}
+			// TEMPORARY (Ctrl+Alt+C, light clusters step 1): the dynamic lights' clusters
+			if (g_bLightClustersDebug && g_bCustomFOVReady && !g_bMapMode)
+				RenderLightClustersDebug();
 
 			// Render the sun flare (if applicable)
 			if (g_bReshadeEnabled && g_bProceduralSuns && !g_b3DSunPresent && !g_b3DSkydomePresent &&

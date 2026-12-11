@@ -126,6 +126,9 @@
 #include "../Debug/CloudsEmitterTiles.h"
 #include "../Debug/CloudsEmitterTilesVR.h"
 #include "../Debug/CloudsEmitterSelect.h"
+#include "../Debug/LightClustersBuild.h"
+#include "../Debug/LightClustersDebug.h"
+#include "../Debug/LightClustersDebugVR.h"
 #include "../Debug/GTAOBitmask.h"
 #include "../Debug/GTAOBitmaskVR.h"
 #include "../Debug/GIDenoise.h"
@@ -251,6 +254,9 @@
 #include "../Release/CloudsEmitterTiles.h"
 #include "../Release/CloudsEmitterTilesVR.h"
 #include "../Release/CloudsEmitterSelect.h"
+#include "../Release/LightClustersBuild.h"
+#include "../Release/LightClustersDebug.h"
+#include "../Release/LightClustersDebugVR.h"
 #include "../Release/GTAOBitmask.h"
 #include "../Release/GTAOBitmaskVR.h"
 #include "../Release/GIDenoise.h"
@@ -4776,6 +4782,16 @@ HRESULT DeviceResources::LoadMainResources()
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterSelect, sizeof(g_CloudsEmitterSelect), nullptr, &_cloudsEmitterSelectCS)))
 		return hr;
+	// The dynamic lights' clusters. Shader model 5.0 too.
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_LightClustersBuild, sizeof(g_LightClustersBuild), nullptr, &_lightClustersBuildCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LightClustersDebug, sizeof(g_LightClustersDebug), nullptr, &_lightClustersDebugPS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LightClustersDebugVR, sizeof(g_LightClustersDebugVR), nullptr, &_lightClustersDebugPS_VR)))
+		return hr;
 
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))
 		return hr;
@@ -5356,6 +5372,16 @@ HRESULT DeviceResources::LoadResources()
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterSelect, sizeof(g_CloudsEmitterSelect), nullptr, &_cloudsEmitterSelectCS)))
 		return hr;
+	// The dynamic lights' clusters. Shader model 5.0 too.
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_LightClustersBuild, sizeof(g_LightClustersBuild), nullptr, &_lightClustersBuildCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LightClustersDebug, sizeof(g_LightClustersDebug), nullptr, &_lightClustersDebugPS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LightClustersDebugVR, sizeof(g_LightClustersDebugVR), nullptr, &_lightClustersDebugPS_VR)))
+		return hr;
 
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))
 		return hr;
@@ -5699,6 +5725,12 @@ HRESULT DeviceResources::LoadResources()
 	constantBufferDesc.ByteWidth = 848;
 	static_assert(sizeof(CloudsCBuffer) == 848, "sizeof(CloudsCBuffer) must be 848");
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_cloudsConstantBuffer)))
+		return hr;
+
+	// The dynamic lights' clusters' constant buffer
+	constantBufferDesc.ByteWidth = 256;
+	static_assert(sizeof(LightClustersCBuffer) == 256, "sizeof(LightClustersCBuffer) must be 256");
+	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_lightClustersConstantBuffer)))
 		return hr;
 
 	// Create the constant buffer for the main pixel shader

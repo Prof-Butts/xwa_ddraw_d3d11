@@ -658,6 +658,7 @@ float g_fBlastMarkOfsX = 0.0f, g_fBlastMarkOfsY = 0.0f;
 bool g_bEnableDeveloperMode = false;
 bool g_bShowPlayerPosDiag = false; // TEMPORARY (fog): Ctrl+Alt+P shows the player's global position
 bool g_bFogGridTest = false;       // TEMPORARY (fog, step 2): Ctrl+Alt+B draws the world-anchored test grid
+bool g_bLightClustersDebug = false; // TEMPORARY: Ctrl+Alt+C draws the dynamic lights' clusters as a heat map
 
 SmallestK g_LaserList;
 bool g_bEnableLaserLights = false;

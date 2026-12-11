@@ -816,6 +816,13 @@ LRESULT CALLBACK MyWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam
 				g_bFogGridTest = !g_bFogGridTest;
 				DisplayTimedMessage(3, 0, g_bFogGridTest ? "Fog test grid: on" : "Fog test grid: off");
 				return 0;
+			// TEMPORARY Ctrl+Alt+C (light clusters, step 1): the dynamic lights' clusters as a heat map
+			case 'C':
+				if (!g_bEnableDeveloperMode)
+					return 0;
+				g_bLightClustersDebug = !g_bLightClustersDebug;
+				DisplayTimedMessage(3, 0, g_bLightClustersDebug ? "Light clusters: on" : "Light clusters: off");
+				return 0;
 			// Ctrl+Alt+Y: the frame profiler's mode: off, normal, precise (reports to the debug output
 			// every 5s, see FrameProfiler.h)
 			case 'Y':

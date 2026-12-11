@@ -231,6 +231,7 @@ extern float g_fBlastMarkOfsX, g_fBlastMarkOfsY;
 extern bool g_bEnableDeveloperMode;
 extern bool g_bShowPlayerPosDiag;
 extern bool g_bFogGridTest;
+extern bool g_bLightClustersDebug;
 extern bool g_bBackdropTransformCaptured;
 extern Matrix4 g_BackdropTransform;
 

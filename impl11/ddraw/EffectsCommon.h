@@ -534,6 +534,38 @@ typedef struct FogGridCBufferStruct {
 // Volumetric clouds (CloudsCommon.h, Clouds.cpp). It shares register b13 with GITemporalCBuffer
 // and FogGridCBuffer: each pass binds its own buffer before drawing. The first fields are the
 // view ray's (WorldRayCommon.h), filled by FillWorldRayCB().
+// The dynamic lights (lasers, explosions, light-emitting materials) that SetLights() keeps each
+// frame: all of them go to the light clusters (LightClustersDefs.h), the first (the nearest)
+// MAX_CB_POINT_LIGHTS to the shading system's constant buffer
+#define MAX_DYNAMIC_LIGHTS 256
+
+// DynamicLight in LightClustersDefs.h
+typedef struct DynamicLightGPUStruct {
+	float posFalloff[4];    // xyz: metric camera space with Z negated (like LightPoint); w: falloff (0: a laser)
+	float colorRangeSqr[4]; // rgb: the color; w: the range^2 (0: no limit)
+	float dirConeCos[4];    // xyz: the cone's direction; w: its cosine (0: no cone)
+	float extra[4];         // x: light_cloud_strength
+} DynamicLightGPU;
+
+// LightClustersCB.h. The first fields are the view ray's (WorldRayCommon.h), filled by FillWorldRayCB().
+typedef struct LightClustersCBufferStruct {
+	float invProjEye[2][16];
+	// 128 bytes
+	float viewToWorld[3][4];
+	// 176 bytes
+	float proj[4];
+	float viewportScale[4];
+	float viewport[4];
+	// 224 bytes
+	float fullSize[2];
+	float vrMode;
+	float numDynamicLights;
+	// 240 bytes
+	float clusterDebug;
+	float clusterUnused[3];
+	// 256 bytes
+} LightClustersCBuffer;
+
 typedef struct CloudsCBufferStruct {
 	float invProjEye[2][16];   // VR: inverse(projEyeMatrix[eye]) (Matrix4 layout)
 	// 128 bytes
@@ -782,8 +814,9 @@ public:
 class SmallestK {
 public:
 	// Insert-sort-like algorithm to keep the k smallest elements from a constant flow
-	VectorColor _elems[MAX_CB_POINT_LIGHTS];
+	VectorColor _elems[MAX_DYNAMIC_LIGHTS];
 	int _size;
+	int _inserts = 0; // TEMPORARY (light clusters): the insert() calls since the last clear()
 
 public:
 	SmallestK() {
@@ -792,6 +825,7 @@ public:
 
 	inline void clear() {
 		_size = 0;
+		_inserts = 0;
 	}
 
 	void insert(Vector3 P, Vector3 col, Vector3 dir={}, float falloff=0.0f, float angle=0.0f, float cloudStrength=1.0f);

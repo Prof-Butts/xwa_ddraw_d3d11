@@ -553,6 +553,10 @@ public:
 	ComPtr<ID3D11ComputeShader> _cloudsEmitterTilesCS;
 	ComPtr<ID3D11ComputeShader> _cloudsEmitterTilesCS_VR;
 	ComPtr<ID3D11ComputeShader> _cloudsEmitterSelectCS;
+	// The dynamic lights' clusters (LightClustersDefs.h) and their TEMPORARY debug view
+	ComPtr<ID3D11ComputeShader> _lightClustersBuildCS;
+	ComPtr<ID3D11PixelShader> _lightClustersDebugPS;
+	ComPtr<ID3D11PixelShader> _lightClustersDebugPS_VR;
 	ComPtr<ID3D11PixelShader> _giDenoisePS;         // Indirect light: the denoise filter
 	ComPtr<ID3D11PixelShader> _giDenoisePS_VR;
 	ComPtr<ID3D11PixelShader> _giBlurPS;            // Indirect light: the wider filter (pbr_gi_blur_radius)
@@ -664,6 +668,7 @@ public:
 	ComPtr<ID3D11Buffer> _giTemporalConstantBuffer;
 	ComPtr<ID3D11Buffer> _fogGridConstantBuffer;   // TEMPORARY (fog, step 2)
 	ComPtr<ID3D11Buffer> _cloudsConstantBuffer;
+	ComPtr<ID3D11Buffer> _lightClustersConstantBuffer;
 	ComPtr<ID3D11Buffer> _PSConstantBuffer;
 	ComPtr<ID3D11Buffer> _PSConstantBufferDC;
 	ComPtr<ID3D11Buffer> _barrelConstantBuffer;

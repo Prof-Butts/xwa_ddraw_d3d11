@@ -127,6 +127,9 @@
 #include "../Debug/CloudsEmitterTilesVR.h"
 #include "../Debug/CloudsEmitterSelect.h"
 #include "../Debug/LightClustersBuild.h"
+#include "../Debug/CloudsFroxels.h"
+#include "../Debug/CloudsFroxelSurface.h"
+#include "../Debug/CloudsFroxelSurfaceVR.h"
 #include "../Debug/LightClustersDebug.h"
 #include "../Debug/LightClustersDebugVR.h"
 #include "../Debug/GTAOBitmask.h"
@@ -255,6 +258,9 @@
 #include "../Release/CloudsEmitterTilesVR.h"
 #include "../Release/CloudsEmitterSelect.h"
 #include "../Release/LightClustersBuild.h"
+#include "../Release/CloudsFroxels.h"
+#include "../Release/CloudsFroxelSurface.h"
+#include "../Release/CloudsFroxelSurfaceVR.h"
 #include "../Release/LightClustersDebug.h"
 #include "../Release/LightClustersDebugVR.h"
 #include "../Release/GTAOBitmask.h"
@@ -4787,6 +4793,15 @@ HRESULT DeviceResources::LoadMainResources()
 		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_LightClustersBuild, sizeof(g_LightClustersBuild), nullptr, &_lightClustersBuildCS)))
 		return hr;
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsFroxels, sizeof(g_CloudsFroxels), nullptr, &_cloudsFroxelsCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsFroxelSurface, sizeof(g_CloudsFroxelSurface), nullptr, &_cloudsFroxelSurfaceCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsFroxelSurfaceVR, sizeof(g_CloudsFroxelSurfaceVR), nullptr, &_cloudsFroxelSurfaceCS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LightClustersDebug, sizeof(g_LightClustersDebug), nullptr, &_lightClustersDebugPS)))
 		return hr;
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
@@ -5375,6 +5390,15 @@ HRESULT DeviceResources::LoadResources()
 	// The dynamic lights' clusters. Shader model 5.0 too.
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_LightClustersBuild, sizeof(g_LightClustersBuild), nullptr, &_lightClustersBuildCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsFroxels, sizeof(g_CloudsFroxels), nullptr, &_cloudsFroxelsCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsFroxelSurface, sizeof(g_CloudsFroxelSurface), nullptr, &_cloudsFroxelSurfaceCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsFroxelSurfaceVR, sizeof(g_CloudsFroxelSurfaceVR), nullptr, &_cloudsFroxelSurfaceCS_VR)))
 		return hr;
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LightClustersDebug, sizeof(g_LightClustersDebug), nullptr, &_lightClustersDebugPS)))

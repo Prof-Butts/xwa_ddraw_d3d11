@@ -555,6 +555,9 @@ public:
 	ComPtr<ID3D11ComputeShader> _cloudsEmitterSelectCS;
 	// The dynamic lights' clusters (LightClustersDefs.h) and their TEMPORARY debug view
 	ComPtr<ID3D11ComputeShader> _lightClustersBuildCS;
+	ComPtr<ID3D11ComputeShader> _cloudsFroxelsCS; // The clouds' light volume (CloudsFroxels.hlsl)
+	ComPtr<ID3D11ComputeShader> _cloudsFroxelSurfaceCS; // Its farthest surface per cell column
+	ComPtr<ID3D11ComputeShader> _cloudsFroxelSurfaceCS_VR;
 	ComPtr<ID3D11PixelShader> _lightClustersDebugPS;
 	ComPtr<ID3D11PixelShader> _lightClustersDebugPS_VR;
 	ComPtr<ID3D11PixelShader> _giDenoisePS;         // Indirect light: the denoise filter

@@ -32,6 +32,11 @@ Texture2D<float> texBlueNoise : register(t3); // 64 x 64 blue noise, 0..1, tiled
 #include "CloudsEmitterDefs.h"
 // The cloud emitters' lights (CloudsEmittersCommon.h), when emitterLights is 1
 StructuredBuffer<CloudEmitterLight> cloudEmitters : register(t4);
+// The light volume (LightVolume = 1, CloudsFroxelDefs.h): the dynamic lights' and the emitters'
+// light, read instead of evaluating them per step
+#include "CloudsFroxelDefs.h"
+Texture3D<float4> texFroxels : register(t5);
+SamplerState samClamp : register(s1); // Trilinear, clamp
 SamplerState samWrap : register(s0); // Trilinear, wrap
 
 #include "WorldRayCommon.h"
@@ -109,20 +114,7 @@ float Density(float3 ofs, float cov)
 	return d;
 }
 
-// Henyey-Greenstein, scaled so that an isotropic phase is 1 (the 1 / 4 pi is left out). c is the
-// cosine between the view ray and the direction toward the light: 1 when looking at the light.
-float HG(float c, float g)
-{
-	const float g2 = g * g;
-	return (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5);
-}
-
-// A strong forward lobe (phaseG) and a weak backward one, which keeps the side facing the light
-// from going flat
-float Phase(float c, float g)
-{
-	return lerp(HG(c, -0.2), HG(c, g), 0.8);
-}
+#include "CloudsPhase.h" // HG(), Phase()
 
 // The optical depth from ofs toward the brightest light (lightDir[0]), from a few base-density
 // samples spread quadratically up to lightDist
@@ -454,8 +446,15 @@ CloudsOutput main(PixelShaderInput input)
 	// The dynamic lights this pixel's ray passes through, and where they reach along it
 	float2 lightSpan[CLOUD_LIGHT_SLOTS];
 	float2 lightsSpan = float2(1e30, -1e30);
-	const uint lightMask = DynamicLightSpans(dvNeg, tStart, tEnd, num_lasers > 0 && dynamicLightStrength > 0.0,
-		emitterLights > 0.5, lightSpan, lightsSpan);
+	const bool bLightVolume = lightVolume > 0.5;
+	const uint lightMask = DynamicLightSpans(dvNeg, tStart, tEnd,
+		!bLightVolume && num_lasers > 0 && dynamicLightStrength > 0.0,
+		!bLightVolume && emitterLights > 0.5, lightSpan, lightsSpan);
+	// The light volume: this pixel's position in it (u, v), and its eye's slices
+	const float2 froxelSceneMin = vrMode > 0.5 ? float2(0.0, 0.0) : viewport.xy;
+	const float2 froxelSceneSize = vrMode > 0.5 ? fullSize : viewport.zw;
+	const float2 froxelUV = (fpx - froxelSceneMin) / froxelSceneSize;
+	const float froxelEyes = vrMode > 0.5 ? 2.0 : 1.0;
 
 	// The samples are spread quadratically, t = tStart + len * u^2: dense near the camera (or
 	// where the clouds start), where the clouds cover the most pixels, and sparse far away. len
@@ -501,6 +500,14 @@ CloudsOutput main(PixelShaderInput input)
 				// Only the steps where some dynamic light reaches
 				if (lightMask != 0 && t > lightsSpan.x && t0 < lightsSpan.y)
 					scattered += sigma * DynamicLightsOverStep(lightMask, lightSpan, dvNeg, t0, t, sigma);
+				// The light volume: the dynamic lights' light at this sample, constant over the
+				// step like the sun's
+				if (bLightVolume)
+				{
+					const float s = clamp(FroxelSliceCoord(t, range), 0.5, FROXELS_Z - 0.5);
+					const float w = (viewId * FROXELS_Z + s) / (FROXELS_Z * froxelEyes);
+					scattered += a * texFroxels.SampleLevel(samClamp, float3(froxelUV, w), 0).rgb;
+				}
 				L += T * albedo * scattered;
 				depthW += T * a;
 				depthSum += T * a * t;

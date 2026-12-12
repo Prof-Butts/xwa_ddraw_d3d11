@@ -14,6 +14,8 @@
  *   Region1DynamicLightStrength = 10.0  ; How strongly lasers, explosions and light-emitting materials light the clouds (0: off)
  *   Region1Emitters   = 0               ; 1: the illuminated texels on the screen (engine glows, windows, lights) light the clouds
  *   Region1EmitterStrength = 1.0        ; How strongly they do
+ *   AllRegionsLightVolume = 0           ; 1: the dynamic lights and emitters light the clouds through a light volume
+ *                                       ;    (any number of lights, one fetch per step); 0: per step, at most 16 (+16 emitters)
  *   Region1Size       = 400             ; m: the size of the cloud shapes
  *   Region1Opacity    = 0.6             ; 0..1: how much light 100 m of full-density cloud blocks
  *   Region1Coverage   = 0.35            ; 0..1: the fraction of space that is cloud
@@ -60,6 +62,7 @@ namespace
 		float forwardScattering = 0.5f;
 		float dynamicLightStrength = 10.0f;
 		bool  emitters = false;        // The cloud emitters (CloudsEmittersCommon.h)
+		bool  lightVolume = false;     // The light volume (CloudsFroxelDefs.h)
 		float emitterStrength = 1.0f;
 		float size = 400.0f;
 		float opacity = 0.6f;
@@ -152,6 +155,7 @@ namespace
 		s.dynamicLightStrength = max(0.0f, GetFloat(lines, region, "DynamicLightStrength", def.dynamicLightStrength));
 		s.emitters = GetFloat(lines, region, "Emitters", def.emitters ? 1.0f : 0.0f) != 0.0f;
 		s.emitterStrength = max(0.0f, GetFloat(lines, region, "EmitterStrength", def.emitterStrength));
+		s.lightVolume = GetFloat(lines, region, "LightVolume", def.lightVolume ? 1.0f : 0.0f) != 0.0f;
 		s.size       = max(1.0f, GetFloat(lines, region, "Size", def.size));
 		s.opacity    = min(max(GetFloat(lines, region, "Opacity", def.opacity), 0.0f), 0.9999f);
 		s.coverage   = min(max(GetFloat(lines, region, "Coverage", def.coverage), 0.0f), 1.0f);
@@ -233,10 +237,10 @@ namespace
 			if (s.enabled)
 				log_debug("[DBG] [PROF] [CLOUDS] %s, region %d: Downsample %d (1/%d resolution), Steps %0.0f, LightSteps %0.0f, "
 					"BlueNoise %d, Temporal %d (weight %0.2f); size %0.0f m, coverage %0.2f, opacity %0.2f, range %0.0f m; "
-					"Emitters %d (strength %0.2f)",
+					"Emitters %d (strength %0.2f), LightVolume %d",
 					mission.c_str(), i, s.downsample, s.downsample, s.steps, s.lightSteps, (int)s.blueNoise,
 					(int)s.temporal, s.temporalWeight,
-					s.size, s.coverage, s.opacity, s.range, (int)s.emitters, s.emitterStrength);
+					s.size, s.coverage, s.opacity, s.range, (int)s.emitters, s.emitterStrength, (int)s.lightVolume);
 			if (s.enabled && s.fade)
 				log_debug("[DBG] [PROF] [CLOUDS] region %d layers: axis %0.3f, %0.3f, %0.3f, fade %0.0f..%0.0f m, upper coverage %0.2f, "
 					"upper opacity %0.2f", i, s.fadeAxis[0], s.fadeAxis[1], s.fadeAxis[2], s.fadeStart, s.fadeEnd,
@@ -587,7 +591,8 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 	constexpr float EMITTER_BASE_STRENGTH = 25.0f;
 	cb.emitterLights = (s.emitters && s.emitterStrength > 0.0f) ? 1.0f : 0.0f;
 	cb.emitterStrength = s.emitterStrength * EMITTER_BASE_STRENGTH;
-	cb.emitterUnused[0] = cb.emitterUnused[1] = 0.0f;
+	cb.lightVolume = s.lightVolume ? 1.0f : 0.0f;
+	cb.numDynamicLights = 0.0f; // RenderClouds() sets it
 
 	// The layers. The altitude is computed in double precision from the camera's real position
 	// (the drift moves the cloud shapes, not the layers).

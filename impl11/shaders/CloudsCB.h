@@ -92,7 +92,8 @@ cbuffer ConstantBuffer : register(b13)
 	// The cloud emitters (CloudsEmittersCommon.h)
 	float  emitterLights;   // 1: the emitter lights (t4 in the march) light the clouds
 	float  emitterStrength; // EmitterStrength, with the built-in scale
-	float2 emitterUnused;
+	float  lightVolume;     // LightVolume: 1: the dynamic lights come from the light volume (CloudsFroxelDefs.h)
+	float  numDynamicLights; // The lights in the light clusters' buffer (LightClustersDefs.h)
 	// 848 bytes
 };
 

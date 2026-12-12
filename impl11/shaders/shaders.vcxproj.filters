@@ -116,6 +116,9 @@
     <FxCompile Include="CloudsEmitterTilesVR.hlsl" />
     <FxCompile Include="CloudsEmitterSelect.hlsl" />
     <FxCompile Include="LightClustersBuild.hlsl" />
+    <FxCompile Include="CloudsFroxels.hlsl" />
+    <FxCompile Include="CloudsFroxelSurface.hlsl" />
+    <FxCompile Include="CloudsFroxelSurfaceVR.hlsl" />
     <FxCompile Include="LightClustersDebug.hlsl" />
     <FxCompile Include="LightClustersDebugVR.hlsl" />
     <FxCompile Include="FogGrid.hlsl" />

@@ -9243,6 +9243,11 @@ static ID3D11ShaderResourceView* RenderCloudsFroxels(DeviceResources* resources,
 	return f.srv.Get();
 }
 
+// The clouds' result this frame (the low-resolution texture the upscale reads: premultiplied
+// color, alpha = coverage), for the sun flare (RenderSunFlare()), which dims itself by the clouds
+// in front of the sun. Null when no clouds were drawn this frame.
+static ID3D11ShaderResourceView* s_cloudsFrameResult = nullptr;
+
 void PrimarySurface::RenderClouds()
 {
 	auto& resources = this->_deviceResources;
@@ -9436,6 +9441,7 @@ void PrimarySurface::RenderClouds()
 		s_cloudsTemporal.history = nextHistory;
 	}
 	// The upscale. Premultiplied alpha: the clouds' light plus what they let through of the scene.
+	s_cloudsFrameResult = upsampleSRVs[0];
 	resources->BeginAnnotatedEvent(L"CloudsUpsample");
 	DrawWorldRayPass(resources, upsamplePS, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, upsampleSRVs,
 		bReticleInScene ? 3 : 1, sampler, nullptr, 0, 0, false);
@@ -10748,13 +10754,14 @@ void PrimarySurface::RenderSunFlare()
 			resources->_renderTargetViewPost.Get(), // Render to offscreenBufferPost instead of offscreenBuffer
 		};
 		context->OMSetRenderTargets(1, rtvs, NULL);
-		// Set the SRVs:
-		ID3D11ShaderResourceView *srvs[3] = {
+		// Set the SRVs. t3, flat mode: the volumetric clouds, which dim the flare (null: no clouds)
+		ID3D11ShaderResourceView *srvs[4] = {
 			resources->_offscreenAsInputShaderResourceView.Get(),
 			resources->_depthBufSRV.Get(),
-			resources->_backgroundBufferSRV.Get()
+			resources->_backgroundBufferSRV.Get(),
+			g_bEnableVR ? nullptr : s_cloudsFrameResult
 		};
-		context->PSSetShaderResources(0, 3, srvs);
+		context->PSSetShaderResources(0, 4, srvs);
 		if (g_bUseSteamVR)
 			context->DrawInstanced(6, 2, 0, 0); // if (g_bUseSteamVR)
 		else
@@ -10787,6 +10794,12 @@ void PrimarySurface::RenderSunFlare()
 		}
 	}
 	
+	{
+		// The clouds' texture is a render target again next frame
+		ID3D11ShaderResourceView* nullSRV = nullptr;
+		context->PSSetShaderResources(3, 1, &nullSRV);
+	}
+
 	if (g_bDumpSSAOBuffers) {
 		DirectX::SaveWICTextureToFile(context, resources->_offscreenBufferPost, GUID_ContainerFormatPng, L"C:\\Temp\\_sunFlare.png");
 		if (g_bUseSteamVR)
@@ -13915,6 +13928,7 @@ HRESULT PrimarySurface::Flip(
 				}
 			}
 
+			s_cloudsFrameResult = nullptr; // RenderClouds() sets it when it draws clouds
 			// The volumetric clouds, right after the scene's lighting: they belong to the 3D scene, so
 			// everything composited after this point (the sun flare, FXAA, the brackets and their text,
 			// the reticle, the speed trails and the HUD) stays on top of them.

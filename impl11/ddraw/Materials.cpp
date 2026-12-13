@@ -1375,6 +1375,7 @@ void ReadMaterialLine(char* buf, Material* curMaterial, char *OPTname) {
 	else if (_stricmp(param, "light_strength") == 0) {
 		// Scales the light (Light), wherever it lights: the ships and the clouds
 		curMaterial->LightStrength = max(0.0f, fValue);
+		curMaterial->LightStrengthSet = true;
 	}
 	else if (_stricmp(param, "light_cloud_strength") == 0) {
 		// Scales the light again, on the volumetric clouds only

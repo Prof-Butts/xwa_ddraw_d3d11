@@ -3392,6 +3392,10 @@ bool LoadSSAOParams() {
 			else if (_stricmp(param, "enable_explosion_lights") == 0) {
 				g_bEnableExplosionLights = (bool)fValue;
 			}
+			else if (_stricmp(param, "explosion_light_strength") == 0) {
+				// The light_strength of the explosions whose .mat doesn't set it
+				g_fExplosionLightStrength = max(0.0f, fValue);
+			}
 			else if (_stricmp(param, "sqr_attenuation") == 0) {
 				g_ShadingSys_PSBuffer.sqr_attenuation = fValue;
 			}

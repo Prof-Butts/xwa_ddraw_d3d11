@@ -645,6 +645,10 @@ typedef struct CloudsCBufferStruct {
 	float lightVolume;         // LightVolume: 1: the dynamic lights come from the light volume (CloudsFroxelDefs.h)
 	float numDynamicLights;    // The lights in the light clusters' buffer (LightClustersDefs.h)
 	// 848 bytes
+	float fogExtinction;       // MinOpacity: the least extinction anywhere (1/m), the lower layer's
+	float upperFogExtinction;  // UpperMinOpacity: the upper layer's
+	float fogUnused[2];
+	// 864 bytes
 } CloudsCBuffer;
 
 // A light for the clouds: XWA's global lights, as the ships are lit (Clouds.cpp)

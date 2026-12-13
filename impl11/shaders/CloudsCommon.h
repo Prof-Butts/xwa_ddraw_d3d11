@@ -64,14 +64,15 @@ float InterleavedGradientNoise(float2 px)
 	return frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
 }
 
-// The layers (FadeStart, FadeEnd): the coverage and the extinction at a point, given as an offset
-// from the camera (m). The lower layer's below FadeStart, the upper one's past FadeEnd, and a
-// smooth blend in between. Blending the coverage (not just the density) makes the clouds shrink
-// and break up toward the upper layer, like the top of a cloud deck.
+// The layers (FadeStart, FadeEnd): the coverage, the extinction and the fog at a point, given as
+// an offset from the camera (m). The lower layer's below FadeStart, the upper one's past FadeEnd,
+// and a smooth blend in between. Blending the coverage (not just the density) makes the clouds
+// shrink and break up toward the upper layer, like the top of a cloud deck.
 struct Layer
 {
 	float coverage;
 	float extinction;
+	float fog; // MinOpacity: the least extinction (1/m), even between the clouds
 };
 
 Layer LayerAt(float3 ofs)
@@ -79,11 +80,13 @@ Layer LayerAt(float3 ofs)
 	Layer l;
 	l.coverage = coverage;
 	l.extinction = extinction;
+	l.fog = fogExtinction;
 	if (fadeEnabled > 0.5)
 	{
 		const float f = smoothstep(0.0, 1.0, (fadeCamAlt + dot(ofs, fadeAxis)) * fadeInvWidth);
 		l.coverage = lerp(coverage, upperCoverage, f);
 		l.extinction = lerp(extinction, upperExtinction, f);
+		l.fog = lerp(fogExtinction, upperFogExtinction, f);
 	}
 	return l;
 }
@@ -130,7 +133,7 @@ float LightOpticalDepth(float3 ofs)
 		const float s = lightDist * u * u;
 		const float3 p = ofs + s * lightDir[0].xyz;
 		const Layer l = LayerAt(p);
-		depth += l.extinction * BaseDensity(p, l.coverage) * (s - prev);
+		depth += max(l.extinction * BaseDensity(p, l.coverage), l.fog) * (s - prev);
 		prev = s;
 	}
 	return depth;
@@ -138,7 +141,8 @@ float LightOpticalDepth(float3 ofs)
 
 // The light that a sample at ofs scatters toward the camera, per unit of cloud color, for a view
 // ray d
-float3 InScattered(float3 ofs, float3 d)
+// selfShadow: false skips the shadow toward the brightest light (the fog between the clouds)
+float3 InScattered(float3 ofs, float3 d, bool selfShadow)
 {
 	float3 light = ambientLight;
 	if (numLights > 0.5)
@@ -146,7 +150,7 @@ float3 InScattered(float3 ofs, float3 d)
 		// The brightest light, shadowed by the cloud. Two octaves: the second one is weaker,
 		// reaches deeper and spreads more, like light that scattered several times.
 		const float c = dot(d, lightDir[0].xyz);
-		const float tau = lightSteps > 0.5 ? LightOpticalDepth(ofs) : 0.0;
+		const float tau = selfShadow && lightSteps > 0.5 ? LightOpticalDepth(ofs) : 0.0;
 		const float s = Phase(c, phaseG) * exp(-tau) + 0.5 * Phase(c, 0.5 * phaseG) * exp(-0.5 * tau);
 		light += lightColor[0].rgb * s;
 	}
@@ -415,7 +419,7 @@ CloudsOutput main(PixelShaderInput input)
 		const float da = dot(d, fadeAxis); // How fast the altitude changes along the ray
 		// Altitudes relative to FadeStart: alt(t) = fadeCamAlt + t * da. The lower layer ends at
 		// 0 (FadeStart) and the upper one starts at 1 / fadeInvWidth (FadeEnd).
-		if (upperCoverage <= 0.0)
+		if (upperCoverage <= 0.0 && upperFogExtinction <= 0.0)
 		{
 			// Clouds only below FadeEnd: alt(t) < 1 / fadeInvWidth
 			const float rel = 1.0 / fadeInvWidth - fadeCamAlt;
@@ -426,7 +430,7 @@ CloudsOutput main(PixelShaderInput input)
 			else
 				tStart = max(tStart, rel / da);
 		}
-		if (coverage <= 0.0)
+		if (coverage <= 0.0 && fogExtinction <= 0.0)
 		{
 			// Clouds only above FadeStart: alt(t) > 0
 			const float rel = -fadeCamAlt;
@@ -488,15 +492,17 @@ CloudsOutput main(PixelShaderInput input)
 		{
 			const float3 ofs = t * d;
 			const Layer layer = LayerAt(ofs);
-			const float dens = Density(ofs, layer.coverage) * saturate((range - t) / fadeLen);
-			if (dens > 0.0)
+			// The cloud's extinction, and at least the fog's (MinOpacity), fading out before the range
+			const float cloudSigma = layer.extinction * Density(ofs, layer.coverage);
+			const float sigma = max(cloudSigma, layer.fog) * saturate((range - t) / fadeLen);
+			if (sigma > 0.0)
 			{
 				// The light scattered over this step. The sun's and the ambient light are taken
 				// as constant along it, so a (the step's opacity) is their exact integral. The
-				// dynamic lights are integrated along the step.
-				const float sigma = layer.extinction * dens;
+				// dynamic lights are integrated along the step. The fog between the clouds skips
+				// the shadow toward the sun (its cost).
 				const float a = 1.0 - exp(-sigma * dt);
-				float3 scattered = a * InScattered(ofs, d);
+				float3 scattered = a * InScattered(ofs, d, cloudSigma > 0.0);
 				// Only the steps where some dynamic light reaches
 				if (lightMask != 0 && t > lightsSpan.x && t0 < lightsSpan.y)
 					scattered += sigma * DynamicLightsOverStep(lightMask, lightSpan, dvNeg, t0, t, sigma);

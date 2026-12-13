@@ -95,6 +95,10 @@ cbuffer ConstantBuffer : register(b13)
 	float  lightVolume;     // LightVolume: 1: the dynamic lights come from the light volume (CloudsFroxelDefs.h)
 	float  numDynamicLights; // The lights in the light clusters' buffer (LightClustersDefs.h)
 	// 848 bytes
+	float  fogExtinction;      // MinOpacity: the least extinction anywhere (1/m), the lower layer's
+	float  upperFogExtinction; // UpperMinOpacity: the upper layer's
+	float2 fogUnused;
+	// 864 bytes
 };
 
 struct PixelShaderInput

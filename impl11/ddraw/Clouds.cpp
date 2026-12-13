@@ -18,6 +18,7 @@
  *                                       ;    (any number of lights, one fetch per step); 0: per step, at most 16 (+16 emitters)
  *   Region1Size       = 400             ; m: the size of the cloud shapes
  *   Region1Opacity    = 0.6             ; 0..1: how much light 100 m of full-density cloud blocks
+ *   Region1MinOpacity = 0               ; 0..1: fog everywhere, even between the clouds: how much light 100 m of it blocks
  *   Region1Coverage   = 0.35            ; 0..1: the fraction of space that is cloud
  *   Region1Softness   = 0.15            ; 0..1: how fuzzy the edges are
  *   Region1Detail     = 0.5             ; 0..1: how much the small noise erodes the edges
@@ -34,6 +35,7 @@
  *   Region1FadeEnd    = 2500            ; m: ...and the upper one starts here (FadeEnd < FadeStart turns "up" around)
  *   Region1UpperCoverage = 0            ; 0..1: the upper layer's coverage (default 0: no clouds)
  *   Region1UpperOpacity  = 0.6          ; 0..1: the upper layer's opacity (default: Opacity)
+ *   Region1UpperMinOpacity = 0          ; 0..1: the upper layer's fog (default 0: none; MinOpacity is the lower layer's)
  *
  *   AllRegionsSteps   = 48              ; Samples per ray (temporary: quality goes to SSAO.cfg later)
  *   AllRegionsLightSteps = 4            ; Samples toward the sun for the clouds' own shadows, 0..8 (0: none; temporary too)
@@ -85,6 +87,9 @@ namespace
 		float fadeEnd = 0.0f;
 		float upperCoverage = 0.0f;
 		float upperOpacity = -1.0f; // < 0: the same as opacity
+		// The fog (MinOpacity): the least opacity anywhere, even between the clouds
+		float minOpacity = 0.0f;
+		float upperMinOpacity = 0.0f;
 	};
 
 	// The base texture's tile holds BASE_CELLS cloud shapes along each axis (its lowest noise
@@ -180,6 +185,8 @@ namespace
 		s.fadeEnd = GetFloat(lines, region, "FadeEnd", def.fadeEnd);
 		GetVec3(lines, region, "FadeAxis", s.fadeAxis);
 		s.upperCoverage = min(max(GetFloat(lines, region, "UpperCoverage", def.upperCoverage), 0.0f), 1.0f);
+		s.minOpacity = min(max(GetFloat(lines, region, "MinOpacity", def.minOpacity), 0.0f), 0.9999f);
+		s.upperMinOpacity = min(max(GetFloat(lines, region, "UpperMinOpacity", def.upperMinOpacity), 0.0f), 0.9999f);
 		s.upperOpacity = GetFloat(lines, region, "UpperOpacity", def.upperOpacity);
 		if (s.upperOpacity >= 0.0f)
 			s.upperOpacity = min(s.upperOpacity, 0.9999f);
@@ -237,14 +244,14 @@ namespace
 			if (s.enabled)
 				log_debug("[DBG] [PROF] [CLOUDS] %s, region %d: Downsample %d (1/%d resolution), Steps %0.0f, LightSteps %0.0f, "
 					"BlueNoise %d, Temporal %d (weight %0.2f); size %0.0f m, coverage %0.2f, opacity %0.2f, range %0.0f m; "
-					"Emitters %d (strength %0.2f), LightVolume %d",
+					"Emitters %d (strength %0.2f), LightVolume %d, MinOpacity %0.2f",
 					mission.c_str(), i, s.downsample, s.downsample, s.steps, s.lightSteps, (int)s.blueNoise,
 					(int)s.temporal, s.temporalWeight,
-					s.size, s.coverage, s.opacity, s.range, (int)s.emitters, s.emitterStrength, (int)s.lightVolume);
+					s.size, s.coverage, s.opacity, s.range, (int)s.emitters, s.emitterStrength, (int)s.lightVolume, s.minOpacity);
 			if (s.enabled && s.fade)
 				log_debug("[DBG] [PROF] [CLOUDS] region %d layers: axis %0.3f, %0.3f, %0.3f, fade %0.0f..%0.0f m, upper coverage %0.2f, "
-					"upper opacity %0.2f", i, s.fadeAxis[0], s.fadeAxis[1], s.fadeAxis[2], s.fadeStart, s.fadeEnd,
-					s.upperCoverage, s.upperOpacity >= 0.0f ? s.upperOpacity : s.opacity);
+					"upper opacity %0.2f, upper min opacity %0.2f", i, s.fadeAxis[0], s.fadeAxis[1], s.fadeAxis[2], s.fadeStart, s.fadeEnd,
+					s.upperCoverage, s.upperOpacity >= 0.0f ? s.upperOpacity : s.opacity, s.upperMinOpacity);
 		}
 	}
 
@@ -605,6 +612,10 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 	cb.fadeEnabled = s.fade ? 1.0f : 0.0f;
 	cb.upperCoverage = s.fade ? s.upperCoverage : s.coverage;
 	cb.upperExtinction = s.fade && s.upperOpacity >= 0.0f ? (float)(-log(1.0 - s.upperOpacity) / 100.0) : cb.extinction;
+	// The fog (MinOpacity): the least extinction anywhere. With layers, the upper one has its own.
+	cb.fogExtinction = (float)(-log(1.0 - s.minOpacity) / 100.0);
+	cb.upperFogExtinction = s.fade ? (float)(-log(1.0 - s.upperMinOpacity) / 100.0) : cb.fogExtinction;
+	cb.fogUnused[0] = cb.fogUnused[1] = 0.0f;
 
 	cb.numLights = (float)n;
 	for (int i = 0; i < n; i++)

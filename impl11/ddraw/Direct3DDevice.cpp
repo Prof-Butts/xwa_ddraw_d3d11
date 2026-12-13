@@ -665,6 +665,9 @@ bool g_bEnableLaserLights = false;
 bool g_bEnableExplosionLights = true;
 // explosion_light_strength (SSAO.cfg): the light_strength of the explosions whose .mat doesn't set it
 float g_fExplosionLightStrength = 0.2f;
+// pbr_clustered_lights (SSAO.cfg): the new PBR shading reads the dynamic lights from the light
+// clusters (any number of them, culled per cluster) instead of the 16 nearest ones
+bool g_bPBRClusteredLights = true;
 bool g_b3DSunPresent = false;
 bool g_b3DSkydomePresent = false;
 

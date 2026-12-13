@@ -8,6 +8,10 @@
  * CLUSTER_NEAR to CLUSTER_FAR (the last one goes on forever). Each cluster lists the dynamic
  * lights whose range reaches it (at most MAX_LIGHTS_PER_CLUSTER, the nearest first): its count,
  * then their indices in the light buffer.
+ *
+ * Both buffers are typed, not structured, so that the lighting shaders (shader model 4.1, which
+ * can't read structured buffers) read them too: the lights are a Buffer<float4>, DYNAMIC_LIGHT_FLOAT4S
+ * per light (LoadDynamicLight()), and the clusters a Buffer<uint> (RWBuffer<uint> in the cluster pass).
  */
 #ifndef LIGHT_CLUSTERS_DEFS_H
 #define LIGHT_CLUSTERS_DEFS_H
@@ -30,6 +34,17 @@ struct DynamicLight
 	float4 dirConeCos;    // xyz: the cone's direction; w: its cosine (0: no cone)
 	float4 extra;         // x: light_cloud_strength
 };
+#define DYNAMIC_LIGHT_FLOAT4S 4
+
+DynamicLight LoadDynamicLight(Buffer<float4> lights, uint i)
+{
+	DynamicLight l;
+	l.posFalloff    = lights.Load(i * DYNAMIC_LIGHT_FLOAT4S + 0);
+	l.colorRangeSqr = lights.Load(i * DYNAMIC_LIGHT_FLOAT4S + 1);
+	l.dirConeCos    = lights.Load(i * DYNAMIC_LIGHT_FLOAT4S + 2);
+	l.extra         = lights.Load(i * DYNAMIC_LIGHT_FLOAT4S + 3);
+	return l;
+}
 
 // The slice that a distance t along the view ray falls in
 int ClusterSlice(float t)

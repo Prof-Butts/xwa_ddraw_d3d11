@@ -9,8 +9,8 @@
 #include "WorldRayCommon.h"
 #include "LightClustersDefs.h"
 
-StructuredBuffer<DynamicLight> dynamicLights : register(t0);
-RWStructuredBuffer<uint> clusters : register(u0);
+Buffer<float4> dynamicLights : register(t0); // DYNAMIC_LIGHT_FLOAT4S per light
+RWBuffer<uint> clusters : register(u0);
 
 groupshared float4 gsLights[CLUSTERS_X]; // xyz: the position, w: the range^2
 groupshared float4 gsCones[CLUSTERS_X];  // xyz: the cone's axis (away from the light), w: its cosine (0: none)
@@ -71,7 +71,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
 		GroupMemoryBarrierWithGroupSync();
 		if (start + gi < numLights)
 		{
-			const DynamicLight l = dynamicLights[start + gi];
+			const DynamicLight l = LoadDynamicLight(dynamicLights, start + gi);
 			gsLights[gi] = float4(l.posFalloff.xyz, l.colorRangeSqr.w);
 			// The lighting's cone: dot(normalize(P - X), dir) >= coneCos, so it opens along -dir.
 			// Wider cones (coneCos <= 0) aren't tested.

@@ -5722,8 +5722,8 @@ HRESULT DeviceResources::LoadResources()
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_ssaoConstantBuffer)))
 		return hr;
 
-	constantBufferDesc.ByteWidth = 1408;
-	static_assert(sizeof(PSShadingSystemCB) == 1408, "sizeof(PSShadingSystemCB) must be 1408");
+	constantBufferDesc.ByteWidth = 1440;
+	static_assert(sizeof(PSShadingSystemCB) == 1440, "sizeof(PSShadingSystemCB) must be 1440");
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_shadingSysBuffer)))
 		return hr;
 

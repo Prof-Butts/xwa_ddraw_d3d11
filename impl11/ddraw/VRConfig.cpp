@@ -2690,6 +2690,10 @@ bool LoadSSAOParams() {
 			else if (_stricmp(param, "pbr_gi_enabled") == 0) {
 				g_bPBRGIEnabled = (bool)fValue;
 			}
+			else if (_stricmp(param, "pbr_clustered_lights") == 0) {
+				// 1: the new PBR shading reads the dynamic lights from the light clusters (no 16-light cap)
+				g_bPBRClusteredLights = (bool)fValue;
+			}
 			else if (_stricmp(param, "pbr_gi_debug") == 0) {
 				g_iPBRGIDebug = (int)fValue;
 			}

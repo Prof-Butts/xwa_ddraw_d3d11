@@ -4706,6 +4706,9 @@ static void RenderSoftShadowFilter(DeviceResources* resources)
 	context->OMSetBlendState(prevBlendState.Get(), prevBlendFactor, prevSampleMask);
 }
 
+static void PrepareClusteredLights(DeviceResources* resources, bool bPBRShadingV2);
+static void UnbindClusteredLights(DeviceResources* resources);
+
 void PrimarySurface::DeferredPass()
 {
 	this->_deviceResources->BeginAnnotatedEvent(L"DeferredLightingPass");
@@ -4776,6 +4779,9 @@ void PrimarySurface::DeferredPass()
 
 	// Set the lights and the Shading System Constant Buffer
 	SetLights(_deviceResources, 0.0f);
+	// The new PBR shading reads the dynamic lights from the light clusters (pbr_clustered_lights):
+	// the bounce light pass and the lighting pass below
+	PrepareClusteredLights(resources, IsPBRShadingV2Active());
 
 	// GTAO for the new PBR shading. It sets its own render targets, shaders and constant
 	// buffers; everything this pass needs is set again below.
@@ -5033,6 +5039,7 @@ void PrimarySurface::DeferredPass()
 		DirectX::SaveDDSTextureToFile(context, resources->_offscreenBuffer, L"C:\\Temp\\_offscreenBufferAfterDeferredPass.dds");
 	}
 
+	UnbindClusteredLights(resources);
 	this->_deviceResources->EndAnnotatedEvent();
 }
 
@@ -9012,11 +9019,13 @@ constexpr UINT LIGHT_CLUSTERS_X = 32, LIGHT_CLUSTERS_Y = 18, LIGHT_CLUSTERS_Z = 
 constexpr UINT LIGHT_CLUSTER_STRIDE = 33; // CLUSTER_STRIDE: the count, then MAX_LIGHTS_PER_CLUSTER indices
 static struct LightClusterBuffers
 {
-	ComPtr<ID3D11Buffer> lights; // DynamicLightGPU, rewritten every frame
+	// Typed buffers, not structured ones: the lighting shaders (shader model 4.1) read them too
+	ComPtr<ID3D11Buffer> lights; // DynamicLightGPU (4 float4 each), rewritten every frame
 	ComPtr<ID3D11ShaderResourceView> lightsSRV;
-	ComPtr<ID3D11Buffer> clusters; // The clusters' light lists (uints), room for both eyes
+	ComPtr<ID3D11Buffer> clusters; // The clusters' light lists (R32_UINT), room for both eyes
 	ComPtr<ID3D11UnorderedAccessView> clustersUAV;
 	ComPtr<ID3D11ShaderResourceView> clustersSRV;
+	int builtFrame = -1; // g_iPresentCounter when they were last built: once per frame is enough
 	bool failed = false;
 } s_lightClusters;
 
@@ -9024,21 +9033,36 @@ static bool CreateLightClusterBuffers(DeviceResources* resources)
 {
 	LightClusterBuffers& b = s_lightClusters;
 	auto& device = resources->_d3dDevice;
+	// The lights: float4s, DYNAMIC_LIGHT_FLOAT4S per light
 	D3D11_BUFFER_DESC desc = {};
 	desc.ByteWidth = MAX_DYNAMIC_LIGHTS * sizeof(DynamicLightGPU);
 	desc.Usage = D3D11_USAGE_DYNAMIC;
 	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 	desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-	desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-	desc.StructureByteStride = sizeof(DynamicLightGPU);
 	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
-	srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+	srvDesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
 	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-	srvDesc.Buffer.NumElements = MAX_DYNAMIC_LIGHTS;
+	srvDesc.Buffer.NumElements = MAX_DYNAMIC_LIGHTS * (sizeof(DynamicLightGPU) / 16);
+	if (FAILED(device->CreateBuffer(&desc, nullptr, b.lights.GetAddressOf())) ||
+		FAILED(device->CreateShaderResourceView(b.lights.Get(), &srvDesc, b.lightsSRV.GetAddressOf())))
+		return false;
+	// The clusters: uints
 	const UINT clusterUints = LIGHT_CLUSTERS_X * LIGHT_CLUSTERS_Y * LIGHT_CLUSTERS_Z * 2 * LIGHT_CLUSTER_STRIDE;
-	return SUCCEEDED(device->CreateBuffer(&desc, nullptr, b.lights.GetAddressOf())) &&
-		SUCCEEDED(device->CreateShaderResourceView(b.lights.Get(), &srvDesc, b.lightsSRV.GetAddressOf())) &&
-		CreateCloudsStructuredBuffer(device, clusterUints, 4, b.clusters, b.clustersUAV, b.clustersSRV);
+	D3D11_BUFFER_DESC cdesc = {};
+	cdesc.ByteWidth = clusterUints * 4;
+	cdesc.Usage = D3D11_USAGE_DEFAULT;
+	cdesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
+	uavDesc.Format = DXGI_FORMAT_R32_UINT;
+	uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+	uavDesc.Buffer.NumElements = clusterUints;
+	D3D11_SHADER_RESOURCE_VIEW_DESC csrvDesc = {};
+	csrvDesc.Format = DXGI_FORMAT_R32_UINT;
+	csrvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+	csrvDesc.Buffer.NumElements = clusterUints;
+	return SUCCEEDED(device->CreateBuffer(&cdesc, nullptr, b.clusters.GetAddressOf())) &&
+		SUCCEEDED(device->CreateUnorderedAccessView(b.clusters.Get(), &uavDesc, b.clustersUAV.GetAddressOf())) &&
+		SUCCEEDED(device->CreateShaderResourceView(b.clusters.Get(), &csrvDesc, b.clustersSRV.GetAddressOf()));
 }
 
 // Uploads this frame's dynamic lights and builds the clusters. cb gets the view ray's fields and
@@ -9062,6 +9086,13 @@ static bool BuildLightClusters(DeviceResources* resources, LightClustersCBuffer&
 	const int numLights = min(g_iNumDynamicLights, MAX_DYNAMIC_LIGHTS);
 	cb.numDynamicLights = (float)numLights;
 	cb.clusterDebug = g_bLightClustersDebug ? 1.0f : 0.0f;
+	// Already built this frame (the lighting pass builds them first, the clouds reuse them)
+	if (b.builtFrame == g_iPresentCounter)
+	{
+		resources->_d3dDeviceContext->UpdateSubresource(resources->_lightClustersConstantBuffer.Get(), 0, nullptr, &cb, 0, 0);
+		return true;
+	}
+	b.builtFrame = g_iPresentCounter;
 
 	auto& context = resources->_d3dDeviceContext;
 	D3D11_MAPPED_SUBRESOURCE map;
@@ -9123,6 +9154,35 @@ void PrimarySurface::RenderLightClustersDebug()
 		resources->EndAnnotatedEvent();
 	}
 	RestoreContext();
+}
+
+// The new PBR shading with pbr_clustered_lights: builds the light clusters for this frame and
+// binds them to the lighting pass (t26: the lights, t27: the clusters), with the clusters' scene
+// in the shading system's constant buffer (clustered_lights = 1). Call it after SetLights().
+// Otherwise (or if they can't be built) the lighting reads the 16 lights in the constant buffer.
+static void PrepareClusteredLights(DeviceResources* resources, bool bPBRShadingV2)
+{
+	g_ShadingSys_PSBuffer.clustered_lights = 0.0f;
+	LightClustersCBuffer lcb;
+	if (bPBRShadingV2 && g_bPBRClusteredLights && BuildLightClusters(resources, lcb))
+	{
+		const bool vr = lcb.vrMode > 0.5f;
+		g_ShadingSys_PSBuffer.cluster_scene_rect[0] = vr ? 0.0f : lcb.viewport[0];
+		g_ShadingSys_PSBuffer.cluster_scene_rect[1] = vr ? 0.0f : lcb.viewport[1];
+		g_ShadingSys_PSBuffer.cluster_scene_rect[2] = vr ? lcb.fullSize[0] : lcb.viewport[2];
+		g_ShadingSys_PSBuffer.cluster_scene_rect[3] = vr ? lcb.fullSize[1] : lcb.viewport[3];
+		g_ShadingSys_PSBuffer.clustered_lights = 1.0f;
+		ID3D11ShaderResourceView* srvs[2] = { s_lightClusters.lightsSRV.Get(), s_lightClusters.clustersSRV.Get() };
+		resources->_d3dDeviceContext->PSSetShaderResources(26, 2, srvs);
+	}
+	resources->InitPSConstantShadingSystem(resources->_shadingSysBuffer.GetAddressOf(), &g_ShadingSys_PSBuffer);
+}
+
+// Unbinds the clusters from the lighting pass (the cluster pass writes them again)
+static void UnbindClusteredLights(DeviceResources* resources)
+{
+	ID3D11ShaderResourceView* nullSRVs[2] = { nullptr, nullptr };
+	resources->_d3dDeviceContext->PSSetShaderResources(26, 2, nullSRVs);
 }
 
 // ---- The clouds' light volume (LightVolume = 1, CloudsFroxelDefs.h) ----

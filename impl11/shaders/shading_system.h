@@ -79,4 +79,9 @@ cbuffer ConstantBuffer : register(b4)
 	float gi_filtered_shadow;  // pbr_gi_filtered_shadows: 1, the bounce light reads the filtered RT shadow mask (t24)
 	float gi_lava_intensity;  // pbr_gi_lava_intensity: multiplies the lava's light as an emitter (LAVA_EMITTER_MASK)
 	// 1408 bytes
+	float4 cluster_scene_rect; // The light clusters' scene: xy its top-left, zw its size (pixels; LightClustersDefs.h)
+	// 1424 bytes
+	float clustered_lights;    // 1: the dynamic lights come from the light clusters (t26, t27), not LightPoint* (pbr_clustered_lights)
+	float3 clustered_unused;
+	// 1440 bytes
 };

@@ -111,6 +111,7 @@ extern BloomConfig g_BloomConfig;
 extern SmallestK g_LaserList;
 extern bool g_bEnableLaserLights, g_bEnableExplosionLights, g_bEnableHeadLights;
 extern float g_fExplosionLightStrength;
+extern bool g_bPBRClusteredLights;
 extern Vector3 g_LaserPointDebug;
 extern Vector3 g_HeadLightsPosition, g_HeadLightsColor;
 extern float g_fHeadLightsAmbient, g_fHeadLightsDistance, g_fHeadLightsAngleCos;

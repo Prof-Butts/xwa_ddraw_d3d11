@@ -16,7 +16,7 @@ Texture2D texPos : register(t0);
 #include "WorldRayCommon.h"
 #include "LightClustersDefs.h"
 
-StructuredBuffer<uint> clusters : register(t1);
+Buffer<uint> clusters : register(t1);
 
 struct PixelShaderInput
 {

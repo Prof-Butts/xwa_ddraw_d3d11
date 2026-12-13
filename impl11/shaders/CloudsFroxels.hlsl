@@ -31,8 +31,8 @@
 #include "CloudsFroxelDefs.h"
 #include "CloudsPhase.h"
 
-StructuredBuffer<DynamicLight> dynamicLights : register(t1);
-StructuredBuffer<uint> clusters : register(t2);
+Buffer<float4> dynamicLights : register(t1); // DYNAMIC_LIGHT_FLOAT4S per light
+Buffer<uint> clusters : register(t2);
 StructuredBuffer<CloudEmitterLight> cloudEmitters : register(t3);
 Texture2D<float> froxelSurface : register(t4); // x: the cell's column, y: its row + eye * FROXELS_Y
 RWTexture3D<float4> froxels : register(u0);
@@ -155,7 +155,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 		[loop]
 		for (uint n = 0; n < count; n++)
 		{
-			const DynamicLight l = dynamicLights[clusters[base + 1 + n]];
+			const DynamicLight l = LoadDynamicLight(dynamicLights, clusters[base + 1 + n]);
 			const float3 P = l.posFalloff.xyz;
 			const float tc = dot(P, dirNeg);
 			const float h2 = max(dot(P, P) - tc * tc, 0.0);

@@ -130,6 +130,9 @@
 #include "../Debug/CloudsFroxels.h"
 #include "../Debug/CloudsFroxelSurface.h"
 #include "../Debug/CloudsFroxelSurfaceVR.h"
+#include "../Debug/CloudsEmitterTreeBase.h"
+#include "../Debug/CloudsEmitterTreeBaseVR.h"
+#include "../Debug/CloudsEmitterTreeReduce.h"
 #include "../Debug/LightClustersDebug.h"
 #include "../Debug/LightClustersDebugVR.h"
 #include "../Debug/GTAOBitmask.h"
@@ -261,6 +264,9 @@
 #include "../Release/CloudsFroxels.h"
 #include "../Release/CloudsFroxelSurface.h"
 #include "../Release/CloudsFroxelSurfaceVR.h"
+#include "../Release/CloudsEmitterTreeBase.h"
+#include "../Release/CloudsEmitterTreeBaseVR.h"
+#include "../Release/CloudsEmitterTreeReduce.h"
 #include "../Release/LightClustersDebug.h"
 #include "../Release/LightClustersDebugVR.h"
 #include "../Release/GTAOBitmask.h"
@@ -4802,6 +4808,15 @@ HRESULT DeviceResources::LoadMainResources()
 		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsFroxelSurfaceVR, sizeof(g_CloudsFroxelSurfaceVR), nullptr, &_cloudsFroxelSurfaceCS_VR)))
 		return hr;
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTreeBase, sizeof(g_CloudsEmitterTreeBase), nullptr, &_cloudsEmitterTreeBaseCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTreeBaseVR, sizeof(g_CloudsEmitterTreeBaseVR), nullptr, &_cloudsEmitterTreeBaseCS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTreeReduce, sizeof(g_CloudsEmitterTreeReduce), nullptr, &_cloudsEmitterTreeReduceCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LightClustersDebug, sizeof(g_LightClustersDebug), nullptr, &_lightClustersDebugPS)))
 		return hr;
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
@@ -5399,6 +5414,15 @@ HRESULT DeviceResources::LoadResources()
 		return hr;
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsFroxelSurfaceVR, sizeof(g_CloudsFroxelSurfaceVR), nullptr, &_cloudsFroxelSurfaceCS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTreeBase, sizeof(g_CloudsEmitterTreeBase), nullptr, &_cloudsEmitterTreeBaseCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTreeBaseVR, sizeof(g_CloudsEmitterTreeBaseVR), nullptr, &_cloudsEmitterTreeBaseCS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTreeReduce, sizeof(g_CloudsEmitterTreeReduce), nullptr, &_cloudsEmitterTreeReduceCS)))
 		return hr;
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LightClustersDebug, sizeof(g_LightClustersDebug), nullptr, &_lightClustersDebugPS)))

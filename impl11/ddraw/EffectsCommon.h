@@ -652,7 +652,8 @@ typedef struct CloudsCBufferStruct {
 	// 848 bytes
 	float fogExtinction;       // MinOpacity: the least extinction anywhere (1/m), the lower layer's
 	float upperFogExtinction;  // UpperMinOpacity: the upper layer's
-	float fogUnused[2];
+	float emitterTreeTop;      // The emitters' hierarchy (CloudsEmitterTreeDefs.h): its top level (a single texel)
+	float emitterTreeOn;       // 1: the light volume takes the emitters from the hierarchy, not the 16 tiles' lights
 	// 864 bytes
 } CloudsCBuffer;
 

@@ -558,6 +558,10 @@ public:
 	ComPtr<ID3D11ComputeShader> _cloudsFroxelsCS; // The clouds' light volume (CloudsFroxels.hlsl)
 	ComPtr<ID3D11ComputeShader> _cloudsFroxelSurfaceCS; // Its farthest surface per cell column
 	ComPtr<ID3D11ComputeShader> _cloudsFroxelSurfaceCS_VR;
+	// The cloud emitters' hierarchy (CloudsEmitterTreeDefs.h): its base level and the 2x2 sums
+	ComPtr<ID3D11ComputeShader> _cloudsEmitterTreeBaseCS;
+	ComPtr<ID3D11ComputeShader> _cloudsEmitterTreeBaseCS_VR;
+	ComPtr<ID3D11ComputeShader> _cloudsEmitterTreeReduceCS;
 	ComPtr<ID3D11PixelShader> _lightClustersDebugPS;
 	ComPtr<ID3D11PixelShader> _lightClustersDebugPS_VR;
 	ComPtr<ID3D11PixelShader> _giDenoisePS;         // Indirect light: the denoise filter

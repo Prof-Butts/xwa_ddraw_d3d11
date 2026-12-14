@@ -35,7 +35,8 @@ StructuredBuffer<CloudEmitterLight> cloudEmitters : register(t4);
 // The light volume (LightVolume = 1, CloudsFroxelDefs.h): the dynamic lights' and the emitters'
 // light, read instead of evaluating them per step
 #include "CloudsFroxelDefs.h"
-Texture3D<float4> texFroxels : register(t5);
+Texture3D<float4> texFroxels : register(t5);     // Up to each cell column's farthest surface (a: its distance)
+Texture3D<float4> texFroxelsNear : register(t6); // Up to its nearest surface (a: its distance)
 SamplerState samClamp : register(s1); // Trilinear, clamp
 SamplerState samWrap : register(s0); // Trilinear, wrap
 
@@ -459,6 +460,17 @@ CloudsOutput main(PixelShaderInput input)
 	const float2 froxelSceneSize = vrMode > 0.5 ? fullSize : viewport.zw;
 	const float2 froxelUV = (fpx - froxelSceneMin) / froxelSceneSize;
 	const float froxelEyes = vrMode > 0.5 ? 2.0 : 1.0;
+	// The volumes' blend for this pixel: 0 on the nearest surface of its patch of the screen (no
+	// light from behind it), 1 on the farthest or on the background (CloudsFroxels.hlsl). Their
+	// alphas hold the surfaces' distances, the same in all of a column's slices.
+	float froxelFar = 1.0;
+	if (bLightVolume)
+	{
+		const float3 uvw = float3(froxelUV, (viewId + 0.5) / froxelEyes);
+		const float nearest = texFroxelsNear.SampleLevel(samClamp, uvw, 0).a;
+		const float farthest = texFroxels.SampleLevel(samClamp, uvw, 0).a;
+		froxelFar = saturate((tSurface - nearest) / max(farthest - nearest, 1.0));
+	}
 
 	// The samples are spread quadratically, t = tStart + len * u^2: dense near the camera (or
 	// where the clouds start), where the clouds cover the most pixels, and sparse far away. len
@@ -512,7 +524,13 @@ CloudsOutput main(PixelShaderInput input)
 				{
 					const float s = clamp(FroxelSliceCoord(t, range), 0.5, FROXELS_Z - 0.5);
 					const float w = (viewId * FROXELS_Z + s) / (FROXELS_Z * froxelEyes);
-					scattered += a * texFroxels.SampleLevel(samClamp, float3(froxelUV, w), 0).rgb;
+					const float3 uvw = float3(froxelUV, w);
+					float3 lv = 0.0;
+					if (froxelFar > 0.0)
+						lv += froxelFar * texFroxels.SampleLevel(samClamp, uvw, 0).rgb;
+					if (froxelFar < 1.0)
+						lv += (1.0 - froxelFar) * texFroxelsNear.SampleLevel(samClamp, uvw, 0).rgb;
+					scattered += a * lv;
 				}
 				L += T * albedo * scattered;
 				depthW += T * a;

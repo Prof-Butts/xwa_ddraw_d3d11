@@ -615,7 +615,8 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 	// The fog (MinOpacity): the least extinction anywhere. With layers, the upper one has its own.
 	cb.fogExtinction = (float)(-log(1.0 - s.minOpacity) / 100.0);
 	cb.upperFogExtinction = s.fade ? (float)(-log(1.0 - s.upperMinOpacity) / 100.0) : cb.fogExtinction;
-	cb.fogUnused[0] = cb.fogUnused[1] = 0.0f;
+	cb.emitterTreeTop = 0.0f; // RenderClouds() sets them when it builds the hierarchy
+	cb.emitterTreeOn = 0.0f;
 
 	cb.numLights = (float)n;
 	for (int i = 0; i < n; i++)

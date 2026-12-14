@@ -2680,6 +2680,19 @@ void DisplayBox(char *name, Box box) {
 }
 
 /*
+ * The effects drawn on the first transparent layer (engine glows, explosions, hit effects, smoke,
+ * trails) are shadeless and blended in post, so they mustn't write the positions, normals or
+ * materials. Their shaders output zeros there, but XWA's blend state applies to every render
+ * target (IndependentBlendEnable is FALSE), so those zeros were blended in by the effect's alpha,
+ * erasing what's under it: e.g. a pulsing engine glow erased its engines' emitter texels (the
+ * clouds' emitters, the GI) by a different amount every frame. Those render targets stay unbound.
+ */
+inline ID3D11RenderTargetView* GBufferRTV(DeviceResources* resources, ID3D11RenderTargetView* rtv)
+{
+	return (resources->_overrideRTV == TRANSP_LYR_1 && !g_bInTechRoom && !g_bMapMode) ? nullptr : rtv;
+}
+
+/*
  If the game is rendering the hyperspace effect, this function will select shaderToyBuf
  when rendering the cockpit. Otherwise it will select the regular offscreenBuffer
  */
@@ -5667,12 +5680,12 @@ HRESULT Direct3DDevice::Execute(
 
 							resources->_renderTargetViewBloomMask.Get(),
 							//g_bIsPlayerObject || g_bDisableDualSSAO ? resources->_renderTargetViewDepthBuf.Get() : resources->_renderTargetViewDepthBuf2.Get(),
-							g_bAOEnabled ? resources->_renderTargetViewDepthBuf.Get() : NULL, // Don't use dual depth anymore
+							GBufferRTV(resources, g_bAOEnabled ? resources->_renderTargetViewDepthBuf.Get() : NULL), // Don't use dual depth anymore
 							// The normals hook should not be allowed to write normals for light textures
-							bIsLightTexture ? NULL : resources->_renderTargetViewNormBuf.Get(),
+							bIsLightTexture ? NULL : GBufferRTV(resources, resources->_renderTargetViewNormBuf.Get()),
 							// Blast Marks are confused with glass because they are not shadeless; but they have transparency
-							bIsBlastMark ? NULL : resources->_renderTargetViewSSAOMask.Get(),
-							bIsBlastMark ? NULL : resources->_renderTargetViewSSMask.Get(),
+							bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSAOMask.Get()),
+							bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSMask.Get()),
 						};
 						context->OMSetRenderTargets(6, rtvs, resources->_depthStencilViewL.Get());
 					}
@@ -5793,12 +5806,12 @@ HRESULT Direct3DDevice::Execute(
 							ID3D11RenderTargetView *rtvs[6] = {
 								SelectOffscreenBuffer(), //resources->_renderTargetView.Get(),
 								resources->_renderTargetViewBloomMask.Get(),
-								resources->_renderTargetViewDepthBuf.Get(), // Don't use dual SSAO anymore
+								GBufferRTV(resources, resources->_renderTargetViewDepthBuf.Get()), // Don't use dual SSAO anymore
 								// The normals hook should not be allowed to write normals for light textures
-								bIsLightTexture ? NULL : resources->_renderTargetViewNormBuf.Get(),
+								bIsLightTexture ? NULL : GBufferRTV(resources, resources->_renderTargetViewNormBuf.Get()),
 								// Blast Marks are confused with glass because they are not shadeless; but they have transparency
-								bIsBlastMark ? NULL : resources->_renderTargetViewSSAOMask.Get(),
-								bIsBlastMark ? NULL : resources->_renderTargetViewSSMask.Get(),
+								bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSAOMask.Get()),
+								bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSMask.Get()),
 							};
 							context->OMSetRenderTargets(6, rtvs, resources->_depthStencilViewL.Get());
 						}
@@ -5815,12 +5828,12 @@ HRESULT Direct3DDevice::Execute(
 								SelectOffscreenBuffer(), //resources->_renderTargetView.Get(),
 								resources->_renderTargetViewBloomMask.Get(),
 								//g_bIsPlayerObject || g_bDisableDualSSAO ? resources->_renderTargetViewDepthBuf.Get() : resources->_renderTargetViewDepthBuf2.Get(),
-								resources->_renderTargetViewDepthBuf.Get(),
+								GBufferRTV(resources, resources->_renderTargetViewDepthBuf.Get()),
 								// The normals hook should not be allowed to write normals for light textures
-								bIsLightTexture ? NULL : resources->_renderTargetViewNormBuf.Get(),
+								bIsLightTexture ? NULL : GBufferRTV(resources, resources->_renderTargetViewNormBuf.Get()),
 								// Blast Marks are confused with glass because they are not shadeless; but they have transparency
-								bIsBlastMark ? NULL : resources->_renderTargetViewSSAOMask.Get(),
-								bIsBlastMark ? NULL : resources->_renderTargetViewSSMask.Get(),
+								bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSAOMask.Get()),
+								bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSMask.Get()),
 							};
 							context->OMSetRenderTargets(6, rtvs, resources->_depthStencilViewL.Get());
 						}
@@ -5872,12 +5885,12 @@ HRESULT Direct3DDevice::Execute(
 							ID3D11RenderTargetView *rtvs[6] = {
 								SelectOffscreenBuffer(),
 								resources->_renderTargetViewBloomMask.Get(),
-								resources->_renderTargetViewDepthBuf.Get(),
+								GBufferRTV(resources, resources->_renderTargetViewDepthBuf.Get()),
 								// The normals hook should not be allowed to write normals for light textures
-								bIsLightTexture ? NULL : resources->_renderTargetViewNormBuf.Get(),
+								bIsLightTexture ? NULL : GBufferRTV(resources, resources->_renderTargetViewNormBuf.Get()),
 								// Blast Marks are confused with glass because they are not shadeless; but they have transparency
-								bIsBlastMark ? NULL : resources->_renderTargetViewSSAOMask.Get(),
-								bIsBlastMark ? NULL : resources->_renderTargetViewSSMask.Get(),
+								bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSAOMask.Get()),
+								bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSMask.Get()),
 							};
 							context->OMSetRenderTargets(6, rtvs, resources->_depthStencilViewL.Get());
 						}

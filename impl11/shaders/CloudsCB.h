@@ -100,6 +100,14 @@ cbuffer ConstantBuffer : register(b13)
 	float  emitterTreeTop;     // The emitters' hierarchy (CloudsEmitterTreeDefs.h): its top level (a single texel)
 	float  emitterTreeOn;      // 1: the light volume takes the emitters from the hierarchy, not the 16 tiles' lights
 	// 864 bytes
+	// With the light volume, the march still evaluates the cone lights per step (the volume can't
+	// resolve their sharp edges near the ships): their indices in the dynamic lights' buffer
+	// (LightClustersDefs.h), nearest first, 4 per uint4, and how many
+	uint4  marchCones[4];
+	// 928 bytes
+	float  numMarchCones;
+	float3 marchConesUnused;
+	// 944 bytes
 };
 
 struct PixelShaderInput

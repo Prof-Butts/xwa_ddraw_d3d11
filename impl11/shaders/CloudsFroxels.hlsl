@@ -24,6 +24,9 @@
  * on the nearest surface reads the nearest's volume, so the light behind a ship doesn't leak onto
  * its hull where a cell also sees the sky (a silhouette), and a pixel on the background reads the
  * farthest's, which keeps the light behind the ship.
+ * The nearest cone lights (marked in extra.y, MAX_MARCH_CONES of them) are left out: the march
+ * evaluates them per step, per pixel, because their sharp edges near the ships are much smaller
+ * than a cell (they lit or missed whole cells, and leaked onto the hulls at the silhouettes).
  * The cloud emitters aren't in the clusters. With the emitters' hierarchy (emitterTreeOn,
  * CloudsEmitterTreeDefs.h), each 8 x 8 block of cells walks it once (Barnes-Hut: a node is one
  * light when its spread is small compared to its distance to the block, or smaller than a cell,
@@ -380,6 +383,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 		for (uint n = 0; n < count; n++)
 		{
 			const DynamicLight l = LoadDynamicLight(dynamicLights, clusters[base + 1 + n]);
+			if (l.extra.y > 0.5)
+				continue; // A cone that the march evaluates per step (marchCones)
 			const float3 P = l.posFalloff.xyz;
 			const float tc = dot(P, dirNeg);
 			const float h2 = max(dot(P, P) - tc * tc, 0.0);

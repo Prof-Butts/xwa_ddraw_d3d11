@@ -655,7 +655,15 @@ typedef struct CloudsCBufferStruct {
 	float emitterTreeTop;      // The emitters' hierarchy (CloudsEmitterTreeDefs.h): its top level (a single texel)
 	float emitterTreeOn;       // 1: the light volume takes the emitters from the hierarchy, not the 16 tiles' lights
 	// 864 bytes
+	// With the light volume, the march still evaluates the cone lights per step: their indices in
+	// the dynamic lights' buffer, nearest first (MAX_MARCH_CONES), and how many
+	uint32_t marchCones[16];
+	// 928 bytes
+	float numMarchCones;
+	float marchConesUnused[3];
+	// 944 bytes
 } CloudsCBuffer;
+#define MAX_MARCH_CONES 16 // CloudsCBuffer::marchCones
 
 // A light for the clouds: XWA's global lights, as the ships are lit (Clouds.cpp)
 struct CloudLight

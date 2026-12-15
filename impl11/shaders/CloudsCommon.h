@@ -37,6 +37,10 @@ StructuredBuffer<CloudEmitterLight> cloudEmitters : register(t4);
 #include "CloudsFroxelDefs.h"
 Texture3D<float4> texFroxels : register(t5);     // Up to each cell column's farthest surface (a: its distance)
 Texture3D<float4> texFroxelsNear : register(t6); // Up to its nearest surface (a: its distance)
+// With the light volume, the cone lights are still evaluated per step: the dynamic lights' buffer
+// (LightClustersDefs.h), indexed by marchCones
+#include "LightClustersDefs.h"
+Buffer<float4> marchLights : register(t7);
 SamplerState samClamp : register(s1); // Trilinear, clamp
 SamplerState samWrap : register(s0); // Trilinear, wrap
 
@@ -228,6 +232,43 @@ bool RaySphereSpan(float3 P, float3 dirNeg, float rangeSqr, inout float lo, inou
 	return hi > lo;
 }
 
+// The per-step path's light i: without the light volume, the shading system's (LightPoint*, the
+// nearest MAX_CB_POINT_LIGHTS); with it, only the cone lights (marchCones, from the dynamic
+// lights' buffer): the volume has the rest, but it can't resolve the cones' sharp edges
+struct StepLight
+{
+	float4 posFalloff;    // xyz: metric camera space with Z negated; w: falloff (0: a laser)
+	float4 colorRangeSqr; // rgb: the color; w: the range^2 (0: no limit)
+	float4 dirConeCos;    // xyz: the cone's direction; w: its cosine (0: no cone)
+	float  cloudStrength; // light_cloud_strength
+};
+
+uint NumStepLights()
+{
+	return lightVolume > 0.5 ? (uint)numMarchCones : num_lasers;
+}
+
+StepLight GetStepLight(uint i)
+{
+	StepLight l;
+	if (lightVolume > 0.5)
+	{
+		const DynamicLight d = LoadDynamicLight(marchLights, marchCones[i >> 2][i & 3]);
+		l.posFalloff = d.posFalloff;
+		l.colorRangeSqr = d.colorRangeSqr;
+		l.dirConeCos = d.dirConeCos;
+		l.cloudStrength = d.extra.x;
+	}
+	else
+	{
+		l.posFalloff = LightPoint[i];
+		l.colorRangeSqr = LightPointColor[i];
+		l.dirConeCos = LightPointDirection[i];
+		l.cloudStrength = dynamicLightCloudStrength[i >> 2][i & 3];
+	}
+	return l;
+}
+
 // The dynamic lights this pixel's ray passes through between tStart and tEnd, as a bit mask
 // (the lasers and explosions in the bits 0..15, the cloud emitters in 16..31), and for each one
 // the part [lo, hi] of the ray that its light reaches: inside its range (a sphere) and, for a
@@ -258,23 +299,25 @@ uint DynamicLightSpans(float3 dirNeg, float tStart, float tEnd, bool lasers, boo
 	}
 	if (!lasers)
 		return mask;
+	const uint numLights = NumStepLights();
 	[loop]
 	for (uint i = 0; i < MAX_CB_POINT_LIGHTS; i++)
 	{
-		if (i >= num_lasers)
+		if (i >= numLights)
 			continue;
-		const float3 P = LightPoint[i].xyz;
+		const StepLight l = GetStepLight(i);
+		const float3 P = l.posFalloff.xyz;
 		float lo = tStart, hi = tEnd;
 		// Its range
-		const float rangeSqr = LightPointColor[i].w; // 0: no limit
+		const float rangeSqr = l.colorRangeSqr.w; // 0: no limit
 		if (rangeSqr > 0.0 && !RaySphereSpan(P, dirNeg, rangeSqr, lo, hi))
 			continue;
 		// Its cone. Wider cones (coneCos < 0) aren't convex: only their range is used.
-		const float coneCos = LightPointDirection[i].w;
+		const float coneCos = l.dirConeCos.w;
 		if (coneCos > 0.0)
 		{
 			float cLo, cHi;
-			if (!RayConeSpan(P, dirNeg, LightPointDirection[i].xyz, coneCos, cLo, cHi))
+			if (!RayConeSpan(P, dirNeg, l.dirConeCos.xyz, coneCos, cLo, cHi))
 				continue;
 			lo = max(lo, cLo);
 			hi = min(hi, cHi);
@@ -327,11 +370,12 @@ float3 DynamicLightsOverStep(uint mask, float2 lightSpan[CLOUD_LIGHT_SLOTS], flo
 			emitted += exp(-sigma * (tme - t0)) * integralE * Phase(dot(dirNeg, Le), phaseG) * e.color.rgb;
 			continue;
 		}
-		const float3 P = LightPoint[i].xyz;
+		const StepLight l = GetStepLight(i);
+		const float3 P = l.posFalloff.xyz;
 		const float tc = dot(P, dirNeg);
 		const float h2 = max(dot(P, P) - tc * tc, 0.0);
 
-		const float falloff = LightPoint[i].w;
+		const float falloff = l.posFalloff.w;
 		float integral;
 		if (falloff == 0.0)
 		{
@@ -361,12 +405,11 @@ float3 DynamicLightsOverStep(uint mask, float2 lightSpan[CLOUD_LIGHT_SLOTS], flo
 		const float tm = clamp(tc, a, b);
 		const float3 L = normalize(P - tm * dirNeg); // Toward the light
 		float cone = 1.0;
-		const float coneCos = LightPointDirection[i].w;
+		const float coneCos = l.dirConeCos.w;
 		if (coneCos != 0.0)
-			cone = smoothstep(coneCos, 1.0, max(dot(L, LightPointDirection[i].xyz), 0.0));
+			cone = smoothstep(coneCos, 1.0, max(dot(L, l.dirConeCos.xyz), 0.0));
 		// light_cloud_strength: the material's own scale for the clouds
-		const float cloudStrength = dynamicLightCloudStrength[i >> 2][i & 3];
-		sum += exp(-sigma * (tm - t0)) * integral * cone * cloudStrength * Phase(dot(dirNeg, L), phaseG) * LightPointColor[i].rgb;
+		sum += exp(-sigma * (tm - t0)) * integral * cone * l.cloudStrength * Phase(dot(dirNeg, L), phaseG) * l.colorRangeSqr.rgb;
 	}
 	return laser_light_intensity * dynamicLightStrength * sum + emitted;
 }
@@ -452,8 +495,9 @@ CloudsOutput main(PixelShaderInput input)
 	float2 lightSpan[CLOUD_LIGHT_SLOTS];
 	float2 lightsSpan = float2(1e30, -1e30);
 	const bool bLightVolume = lightVolume > 0.5;
+	// (With the light volume, only the cone lights: NumStepLights())
 	const uint lightMask = DynamicLightSpans(dvNeg, tStart, tEnd,
-		!bLightVolume && num_lasers > 0 && dynamicLightStrength > 0.0,
+		NumStepLights() > 0 && dynamicLightStrength > 0.0,
 		!bLightVolume && emitterLights > 0.5, lightSpan, lightsSpan);
 	// The light volume: this pixel's position in it (u, v), and its eye's slices
 	const float2 froxelSceneMin = vrMode > 0.5 ? float2(0.0, 0.0) : viewport.xy;

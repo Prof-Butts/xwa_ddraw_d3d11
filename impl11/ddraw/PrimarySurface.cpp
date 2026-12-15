@@ -2570,6 +2570,10 @@ static bool MergeDynamicLights(VectorColor& a, const VectorColor& b)
 // (BuildLightClusters()). The first MAX_CB_POINT_LIGHTS also go to g_ShadingSys_PSBuffer.
 static DynamicLightGPU g_DynamicLights[MAX_DYNAMIC_LIGHTS];
 static int g_iNumDynamicLights = 0;
+// The nearest MAX_MARCH_CONES cone lights (their indices in g_DynamicLights, extra[1] = 1): with
+// the clouds' light volume, the march evaluates them per step and the volume skips them
+static uint32_t g_MarchCones[MAX_MARCH_CONES];
+static int g_iNumMarchCones = 0;
 
 // The clouds-only strength (light_cloud_strength) of each light in g_ShadingSys_PSBuffer.LightPoint*
 // (SetLights() fills it, RenderClouds() reads it)
@@ -3032,6 +3036,7 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 			rangeSqr[i] = bLightRanges ? GetDynamicLightRangeSqr(lights[i], rangeIntensity, rangeExposure) : 0.0f;
 		// All of them, nearest first, for the light clusters (LightClustersDefs.h)
 		g_iNumDynamicLights = num_lasers;
+		g_iNumMarchCones = 0;
 		for (i = 0; i < num_lasers; i++) {
 			DynamicLightGPU& d = g_DynamicLights[i];
 			d.posFalloff[0] = lights[i].P.x;
@@ -3048,6 +3053,12 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 			d.dirConeCos[3] = lights[i].angle;
 			d.extra[0] = lights[i].cloudStrength;
 			d.extra[1] = d.extra[2] = d.extra[3] = 0.0f;
+			// extra[1] = 1: a cone that the clouds' march evaluates per step (the volume skips it)
+			if (lights[i].angle != 0.0f && g_iNumMarchCones < MAX_MARCH_CONES)
+			{
+				g_MarchCones[g_iNumMarchCones++] = (uint32_t)i;
+				d.extra[1] = 1.0f;
+			}
 		}
 		// The shading system's constant buffer: the first (the nearest) MAX_CB_POINT_LIGHTS
 		num_lasers = min(num_lasers, MAX_CB_POINT_LIGHTS);
@@ -3078,6 +3089,7 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 	{
 		g_ShadingSys_PSBuffer.num_lasers = 0;
 		g_iNumDynamicLights = 0;
+		g_iNumMarchCones = 0;
 	}
 	
 	if (g_bDumpSSAOBuffers) 
@@ -8623,10 +8635,10 @@ static void DrawWorldRayPass(DeviceResources* resources, ID3D11PixelShader* ps, 
 
 	ID3D11RenderTargetView* rtvs[2] = { rtv != nullptr ? rtv : resources->_renderTargetView.Get(), rtv2 };
 	context->OMSetRenderTargets(rtv != nullptr && rtv2 != nullptr ? 2 : 1, rtvs, NULL);
-	ID3D11ShaderResourceView* srvs[7] = { resources->_depthBufSRV.Get(), NULL, NULL, NULL, NULL, NULL, NULL };
-	for (int i = 0; i < numExtraSRVs && i < 6; i++)
+	ID3D11ShaderResourceView* srvs[8] = { resources->_depthBufSRV.Get(), NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+	for (int i = 0; i < numExtraSRVs && i < 7; i++)
 		srvs[1 + i] = extraSRVs[i];
-	const int numSRVs = 1 + min(numExtraSRVs, 6);
+	const int numSRVs = 1 + min(numExtraSRVs, 7);
 	context->PSSetShaderResources(0, numSRVs, srvs);
 	if (sampler != nullptr)
 		context->PSSetSamplers(0, 1, &sampler);
@@ -8634,7 +8646,7 @@ static void DrawWorldRayPass(DeviceResources* resources, ID3D11PixelShader* ps, 
 		context->DrawInstanced(6, 2, 0, 0);
 	else
 		context->Draw(6, 0);
-	ID3D11ShaderResourceView* nullSRVs[7] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+	ID3D11ShaderResourceView* nullSRVs[8] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 	context->PSSetShaderResources(0, numSRVs, nullSRVs);
 }
 
@@ -9606,6 +9618,11 @@ void PrimarySurface::RenderClouds()
 	resources->BeginAnnotatedEvent(L"RenderClouds");
 	SaveContext();
 	cb.numDynamicLights = (float)min(g_iNumDynamicLights, MAX_DYNAMIC_LIGHTS);
+	// With the light volume, the cone lights that the march evaluates per step (RenderCloudsFroxels()
+	// resets it if there's no volume)
+	cb.numMarchCones = cb.lightVolume > 0.5f ? (float)g_iNumMarchCones : 0.0f;
+	for (int i = 0; i < g_iNumMarchCones; i++)
+		cb.marchCones[i] = g_MarchCones[i];
 	resources->InitPSConstantBufferClouds(&cb);
 	// b4: the shading system's lights. The clouds read the lasers', explosions' and light
 	// emitters' lights from it (LightPoint*, num_lasers), as the lighting pass does.
@@ -9613,7 +9630,7 @@ void PrimarySurface::RenderClouds()
 	// The cloud emitters (Emitters) and the light volume (LightVolume) need the positions first, so
 	// they're resolved here instead of in the march's pass
 	bool bPositionsResolved = false;
-	ID3D11ShaderResourceView* marchSRVs[6] = { srvs[0], srvs[1], srvs[2], nullptr, nullptr, nullptr };
+	ID3D11ShaderResourceView* marchSRVs[7] = { srvs[0], srvs[1], srvs[2], nullptr, nullptr, nullptr, nullptr };
 	if (cb.emitterLights > 0.5f || cb.lightVolume > 0.5f)
 	{
 		auto& context = resources->_d3dDeviceContext;
@@ -9639,7 +9656,7 @@ void PrimarySurface::RenderClouds()
 		}
 	}
 	// The light volume (LightVolume): the dynamic lights' and the emitters' light, for the march's
-	// t5 and t6 (and their sampler, s1)
+	// t5 and t6 (and their sampler, s1); t7: the dynamic lights, for the cones it evaluates per step
 	ID3D11SamplerState* froxelSampler = nullptr;
 	if (cb.lightVolume > 0.5f)
 	{
@@ -9649,14 +9666,17 @@ void PrimarySurface::RenderClouds()
 		{
 			// Without the volume, the march evaluates the lights per step
 			cb.lightVolume = 0.0f;
+			cb.numMarchCones = 0.0f;
 			resources->InitPSConstantBufferClouds(&cb);
 		}
+		else if (cb.numMarchCones > 0.0f)
+			marchSRVs[6] = s_lightClusters.lightsSRV.Get(); // t7: the cone lights
 		else
 			resources->_d3dDeviceContext->PSSetSamplers(1, 1, &froxelSampler);
 	}
 	// The march, into the low-resolution buffers: the color and the cloud's depth
 	resources->BeginAnnotatedEvent(L"CloudsMarch");
-	DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, marchSRVs, 6, sampler,
+	DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, marchSRVs, 7, sampler,
 		s_cloudsLowRes.color.rtv.Get(), lowWidth, lowHeight, !bPositionsResolved, s_cloudsLowRes.depth[nextHistory].rtv.Get());
 	resources->EndAnnotatedEvent();
 	if (froxelSampler != nullptr)

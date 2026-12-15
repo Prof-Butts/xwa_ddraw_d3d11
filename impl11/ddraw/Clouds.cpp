@@ -617,6 +617,7 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 	cb.upperFogExtinction = s.fade ? (float)(-log(1.0 - s.upperMinOpacity) / 100.0) : cb.fogExtinction;
 	cb.emitterTreeTop = 0.0f; // RenderClouds() sets them when it builds the hierarchy
 	cb.emitterTreeOn = 0.0f;
+	cb.numMarchCones = 0.0f; // RenderClouds() sets them with the light volume
 
 	cb.numLights = (float)n;
 	for (int i = 0; i < n; i++)

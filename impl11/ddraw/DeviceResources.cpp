@@ -5770,8 +5770,8 @@ HRESULT DeviceResources::LoadResources()
 		return hr;
 
 	// Volumetric clouds
-	constantBufferDesc.ByteWidth = 864;
-	static_assert(sizeof(CloudsCBuffer) == 864, "sizeof(CloudsCBuffer) must be 864");
+	constantBufferDesc.ByteWidth = 944;
+	static_assert(sizeof(CloudsCBuffer) == 944, "sizeof(CloudsCBuffer) must be 944");
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_cloudsConstantBuffer)))
 		return hr;
 

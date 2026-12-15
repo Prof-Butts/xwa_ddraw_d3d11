@@ -9200,7 +9200,8 @@ static void UnbindClusteredLights(DeviceResources* resources)
 }
 
 // ---- The cloud emitters' hierarchy (Emitters with LightVolume = 1, CloudsEmitterTreeDefs.h) ----
-constexpr UINT EMITTER_TREE_BLOCK_PX = 4; // EMITTER_TREE_BLOCK
+constexpr UINT EMITTER_TREE_BLOCK_PX = 8; // EMITTER_TREE_BLOCK
+constexpr UINT EMITTER_TREE_BASE_GROUP_TEXELS = 4; // BASE_GROUP_TEXELS (CloudsEmitterTreeBaseCommon.h): base texels per group, along each axis
 constexpr int EMITTER_TREE_MAX_LEVELS = 16;
 static struct CloudsEmitterTree
 {
@@ -9322,7 +9323,8 @@ static bool RenderCloudsEmitterTree(DeviceResources* resources, CloudsCBuffer& c
 	context->CSSetShaderResources(0, 4, baseSRVs);
 	context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
 	context->CSSetShader(baseCS, nullptr, 0);
-	context->Dispatch(t.width / 8, t.height / 8, 1);
+	// EMITTER_TREE_BASE_GROUP_TEXELS x EMITTER_TREE_BASE_GROUP_TEXELS base texels per group
+	context->Dispatch(t.width / EMITTER_TREE_BASE_GROUP_TEXELS, t.height / EMITTER_TREE_BASE_GROUP_TEXELS, 1);
 	context->CSSetShaderResources(0, 4, nullSRVs);
 	context->CSSetUnorderedAccessViews(0, 4, nullUAVs, nullptr);
 	// Each level from the previous one

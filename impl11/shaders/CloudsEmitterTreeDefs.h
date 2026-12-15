@@ -25,7 +25,9 @@
 #ifndef CLOUDS_EMITTER_TREE_DEFS_H
 #define CLOUDS_EMITTER_TREE_DEFS_H
 
-#define EMITTER_TREE_BLOCK 4       // Pixels per base texel, along each axis
+// Pixels per base texel, along each axis. The light volume's cells are about 20 pixels wide and
+// the walk doesn't open nodes smaller than a cell, so finer texels wouldn't show.
+#define EMITTER_TREE_BLOCK 8
 #define EMITTER_TREE_THETA 0.5     // A node is one light when its spread < THETA * its distance to the block
 #define EMITTER_TREE_MIN_SPREAD 1.0 // ... or when its spread is below this many cell widths (at its distance)
 #define EMITTER_TREE_MAX_NODES 128 // The most nodes a block of cells keeps

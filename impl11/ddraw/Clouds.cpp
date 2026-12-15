@@ -13,7 +13,7 @@
  *   Region1ForwardScattering = 0.5      ; 0..1: how bright the clouds get when looking toward the sun
  *   Region1DynamicLightStrength = 10.0  ; How strongly lasers, explosions and light-emitting materials light the clouds (0: off)
  *   Region1Emitters   = 0               ; 1: the illuminated texels on the screen (engine glows, windows, lights) light the clouds
- *   Region1EmitterStrength = 1.0        ; How strongly they do
+ *   Region1EmitterStrength = 2.0        ; How strongly they do
  *   AllRegionsLightVolume = 0           ; 1: the dynamic lights and emitters light the clouds through a light volume
  *                                       ;    (any number of lights, one fetch per step); 0: per step, at most 16 (+16 emitters)
  *   Region1Size       = 400             ; m: the size of the cloud shapes
@@ -65,7 +65,7 @@ namespace
 		float dynamicLightStrength = 10.0f;
 		bool  emitters = false;        // The cloud emitters (CloudsEmittersCommon.h)
 		bool  lightVolume = false;     // The light volume (CloudsFroxelDefs.h)
-		float emitterStrength = 1.0f;
+		float emitterStrength = 2.0f;
 		float size = 400.0f;
 		float opacity = 0.6f;
 		float coverage = 0.35f;

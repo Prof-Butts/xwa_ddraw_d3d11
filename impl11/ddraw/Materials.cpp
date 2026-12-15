@@ -1380,6 +1380,7 @@ void ReadMaterialLine(char* buf, Material* curMaterial, char *OPTname) {
 	else if (_stricmp(param, "light_cloud_strength") == 0) {
 		// Scales the light again, on the volumetric clouds only
 		curMaterial->LightCloudStrength = max(0.0f, fValue);
+		curMaterial->LightCloudStrengthSet = true;
 	}
 	else if (_stricmp(param, "NoBloom") == 0) {
 		curMaterial->NoBloom = (bool)fValue;
@@ -1902,6 +1903,30 @@ void ReadMaterialLine(char* buf, Material* curMaterial, char *OPTname) {
 /// <param name="sFileName"></param>
 /// <param name="verbose"></param>
 /// <returns>Returns true if the file could be loaded successfully</returns>
+/*
+ * The default light_cloud_strength of some materials, when neither their section nor the file's
+ * [Default] sets it: the Imperial Star Destroyers' engine glows light the clouds more
+ * (ImperialStarDestroyer*.mat: [EngineGlow] 20, [EngineGlow_Small] 3). -1: no special default.
+ */
+static float DefaultLightCloudStrength(const char *sFileName, const std::vector<TexnameType> &texnames)
+{
+	// The file's name, without its folder
+	const char *name = sFileName;
+	for (const char *c = sFileName; *c; c++)
+		if (*c == '\\' || *c == '/')
+			name = c + 1;
+	if (_strnicmp(name, "ImperialStarDestroyer", strlen("ImperialStarDestroyer")) != 0)
+		return -1.0f;
+	for (const TexnameType &texname : texnames)
+	{
+		if (_stricmp(texname.name, "EngineGlow") == 0)
+			return 20.0f;
+		if (_stricmp(texname.name, "EngineGlow_Small") == 0)
+			return 3.0f;
+	}
+	return -1.0f;
+}
+
 bool LoadIndividualMATParams(char *OPTname, char *sFileName, bool verbose) {
 	// Do not load materials for OPTs while the Skirmish selection screen is displayed:
 	if (InSkirmishShipScreen())
@@ -2072,6 +2097,14 @@ bool LoadIndividualMATParams(char *OPTname, char *sFileName, bool verbose) {
 					curMaterialTexDef.material.bInstanceMaterial = false;
 					curMaterialTexDef.material.bIsDefaultMaterial = false;
 					curMaterialTexDef.material.ClearATCIndices();
+					// Some materials light the clouds more by default (the section's own
+					// light_cloud_strength, read below, or the [Default]'s overrides it)
+					if (!curMaterialTexDef.material.LightCloudStrengthSet)
+					{
+						const float cloudStrength = DefaultLightCloudStrength(sFileName, texnameList);
+						if (cloudStrength >= 0.0f)
+							curMaterialTexDef.material.LightCloudStrength = cloudStrength;
+					}
 					// For new materials, use the default global material;
 					//curMaterialTexDef.material = g_DefaultGlobalMaterial;
 				}

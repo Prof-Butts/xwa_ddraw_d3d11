@@ -495,6 +495,7 @@ struct Material {
 	float LightStrength;      // light_strength: scales this light (the ships and the clouds)
 	bool  LightStrengthSet;   // true if the .mat sets light_strength (explosions without it use explosion_light_strength)
 	float LightCloudStrength; // light_cloud_strength: scales it again on the volumetric clouds only
+	bool  LightCloudStrengthSet; // true if the .mat sets light_cloud_strength (see DefaultLightCloudStrength())
 	bool IsLightEmitter;
 	bool  IsLava;
 	float LavaSpeed;
@@ -600,6 +601,7 @@ struct Material {
 		LightStrength = 1.0f;
 		LightStrengthSet = false;
 		LightCloudStrength = 1.0f;
+		LightCloudStrengthSet = false;
 		IsLightEmitter = false;
 		NoBloom = false;
 		IsLava = false;

@@ -17,7 +17,6 @@ cbuffer ConstantBuffer : register(b13)
 	float  vrMode;
 	float  numDynamicLights; // The lights in the light buffer
 	// 240 bytes
-	float  clusterDebug;     // The debug view: 1 on
-	float3 clusterUnused;
+	float4 clusterUnused;
 	// 256 bytes
 };

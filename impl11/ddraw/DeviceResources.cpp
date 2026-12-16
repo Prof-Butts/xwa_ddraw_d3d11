@@ -133,8 +133,6 @@
 #include "../Debug/CloudsEmitterTreeBase.h"
 #include "../Debug/CloudsEmitterTreeBaseVR.h"
 #include "../Debug/CloudsEmitterTreeReduce.h"
-#include "../Debug/LightClustersDebug.h"
-#include "../Debug/LightClustersDebugVR.h"
 #include "../Debug/GTAOBitmask.h"
 #include "../Debug/GTAOBitmaskVR.h"
 #include "../Debug/GIDenoise.h"
@@ -267,8 +265,6 @@
 #include "../Release/CloudsEmitterTreeBase.h"
 #include "../Release/CloudsEmitterTreeBaseVR.h"
 #include "../Release/CloudsEmitterTreeReduce.h"
-#include "../Release/LightClustersDebug.h"
-#include "../Release/LightClustersDebugVR.h"
 #include "../Release/GTAOBitmask.h"
 #include "../Release/GTAOBitmaskVR.h"
 #include "../Release/GIDenoise.h"
@@ -4816,12 +4812,6 @@ HRESULT DeviceResources::LoadMainResources()
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTreeReduce, sizeof(g_CloudsEmitterTreeReduce), nullptr, &_cloudsEmitterTreeReduceCS)))
 		return hr;
-	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
-		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LightClustersDebug, sizeof(g_LightClustersDebug), nullptr, &_lightClustersDebugPS)))
-		return hr;
-	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
-		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LightClustersDebugVR, sizeof(g_LightClustersDebugVR), nullptr, &_lightClustersDebugPS_VR)))
-		return hr;
 
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))
 		return hr;
@@ -5423,12 +5413,6 @@ HRESULT DeviceResources::LoadResources()
 		return hr;
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTreeReduce, sizeof(g_CloudsEmitterTreeReduce), nullptr, &_cloudsEmitterTreeReduceCS)))
-		return hr;
-	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
-		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LightClustersDebug, sizeof(g_LightClustersDebug), nullptr, &_lightClustersDebugPS)))
-		return hr;
-	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
-		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LightClustersDebugVR, sizeof(g_LightClustersDebugVR), nullptr, &_lightClustersDebugPS_VR)))
 		return hr;
 
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))

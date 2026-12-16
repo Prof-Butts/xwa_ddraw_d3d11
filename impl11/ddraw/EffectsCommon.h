@@ -566,8 +566,7 @@ typedef struct LightClustersCBufferStruct {
 	float vrMode;
 	float numDynamicLights;
 	// 240 bytes
-	float clusterDebug;
-	float clusterUnused[3];
+	float clusterUnused[4];
 	// 256 bytes
 } LightClustersCBuffer;
 
@@ -835,7 +834,6 @@ public:
 	// Insert-sort-like algorithm to keep the k smallest elements from a constant flow
 	VectorColor _elems[MAX_DYNAMIC_LIGHTS];
 	int _size;
-	int _inserts = 0; // TEMPORARY (light clusters): the insert() calls since the last clear()
 
 public:
 	SmallestK() {
@@ -844,7 +842,6 @@ public:
 
 	inline void clear() {
 		_size = 0;
-		_inserts = 0;
 	}
 
 	void insert(Vector3 P, Vector3 col, Vector3 dir={}, float falloff=0.0f, float angle=0.0f, float cloudStrength=1.0f);

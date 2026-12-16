@@ -9099,7 +9099,6 @@ static bool BuildLightClusters(DeviceResources* resources, LightClustersCBuffer&
 		return false;
 	const int numLights = min(g_iNumDynamicLights, MAX_DYNAMIC_LIGHTS);
 	cb.numDynamicLights = (float)numLights;
-	cb.clusterDebug = g_bLightClustersDebug ? 1.0f : 0.0f;
 	// Already built this frame (the lighting pass builds them first, the clouds reuse them)
 	if (b.builtFrame == g_iPresentCounter)
 	{
@@ -9130,44 +9129,6 @@ static bool BuildLightClusters(DeviceResources* resources, LightClustersCBuffer&
 	context->CSSetShader(nullptr, nullptr, 0);
 	resources->EndAnnotatedEvent();
 	return true;
-}
-
-// TEMPORARY (Ctrl+Alt+C, developer mode): builds the clusters and draws them as a heat map
-// (LightClustersDebugCommon.h). Every 2 seconds, logs how many dynamic lights there are.
-void PrimarySurface::RenderLightClustersDebug()
-{
-	auto& resources = this->_deviceResources;
-	ID3D11PixelShader* ps = g_bUseSteamVR ? resources->_lightClustersDebugPS_VR.Get() : resources->_lightClustersDebugPS.Get();
-	if (ps == nullptr)
-		return;
-	if ((g_iPresentCounter % 120) == 0)
-	{
-		int cones = 0, unlimited = 0, lasers = 0;
-		float maxRange = 0.0f;
-		for (int i = 0; i < g_iNumDynamicLights; i++)
-		{
-			const DynamicLightGPU& l = g_DynamicLights[i];
-			if (l.dirConeCos[3] != 0.0f) cones++;
-			if (l.posFalloff[3] == 0.0f) lasers++;
-			if (l.colorRangeSqr[3] <= 0.0f) unlimited++;
-			else maxRange = max(maxRange, sqrtf(l.colorRangeSqr[3]));
-		}
-		log_debug("[DBG] [PROF] [LIGHTS] %d dynamic lights this frame (%d of them light the ships): %d lasers, %d cones, "
-			"%d with no range limit; the largest range: %0.0f m. Before the range test and merging: %d offered, %d kept",
-			g_iNumDynamicLights, min(g_iNumDynamicLights, MAX_CB_POINT_LIGHTS), lasers, cones, unlimited, maxRange,
-			g_LaserList._inserts, g_LaserList._size);
-	}
-	SaveContext();
-	LightClustersCBuffer cb;
-	if (BuildLightClusters(resources, cb))
-	{
-		resources->BeginAnnotatedEvent(L"LightClustersDebug");
-		resources->_d3dDeviceContext->PSSetConstantBuffers(13, 1, resources->_lightClustersConstantBuffer.GetAddressOf());
-		ID3D11ShaderResourceView* srvs[1] = { s_lightClusters.clustersSRV.Get() };
-		DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, srvs, 1, nullptr);
-		resources->EndAnnotatedEvent();
-	}
-	RestoreContext();
 }
 
 // The new PBR shading with pbr_clustered_lights: builds the light clusters for this frame and
@@ -14195,9 +14156,6 @@ HRESULT PrimarySurface::Flip(
 			{
 				RenderClouds();
 			}
-			// TEMPORARY (Ctrl+Alt+C, light clusters step 1): the dynamic lights' clusters
-			if (g_bLightClustersDebug && g_bCustomFOVReady && !g_bMapMode)
-				RenderLightClustersDebug();
 
 			// Render the sun flare (if applicable)
 			if (g_bReshadeEnabled && g_bProceduralSuns && !g_b3DSunPresent && !g_b3DSkydomePresent &&

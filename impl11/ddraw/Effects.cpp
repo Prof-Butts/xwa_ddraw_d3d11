@@ -250,7 +250,6 @@ GetZIPImageMetadataFun         GetZIPImageMetadata = nullptr;
 std::vector<std::string> Tokenize(const std::string& str, const char* delimiters);
 
 void SmallestK::insert(Vector3 P, Vector3 col, Vector3 dir, float falloff, float angle, float cloudStrength) {
-	_inserts++;
 	int i = _size - 1;
 	while (i >= 0 && P.z < _elems[i].P.z) {
 		float dx = fabs(_elems[i].P.x - P.x);

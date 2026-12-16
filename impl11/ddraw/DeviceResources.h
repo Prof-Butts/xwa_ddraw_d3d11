@@ -562,8 +562,6 @@ public:
 	ComPtr<ID3D11ComputeShader> _cloudsEmitterTreeBaseCS;
 	ComPtr<ID3D11ComputeShader> _cloudsEmitterTreeBaseCS_VR;
 	ComPtr<ID3D11ComputeShader> _cloudsEmitterTreeReduceCS;
-	ComPtr<ID3D11PixelShader> _lightClustersDebugPS;
-	ComPtr<ID3D11PixelShader> _lightClustersDebugPS_VR;
 	ComPtr<ID3D11PixelShader> _giDenoisePS;         // Indirect light: the denoise filter
 	ComPtr<ID3D11PixelShader> _giDenoisePS_VR;
 	ComPtr<ID3D11PixelShader> _giBlurPS;            // Indirect light: the wider filter (pbr_gi_blur_radius)

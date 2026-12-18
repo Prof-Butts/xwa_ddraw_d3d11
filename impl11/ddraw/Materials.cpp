@@ -80,6 +80,12 @@ char *g_sInstEventNames[MAX_INST_EVT] = {
  Contains all the materials for all the OPTs currently loaded
 */
 std::vector<CraftMaterials> g_Materials;
+
+// The explosions' light, unless their .mat file sets it (see Materials.h). The UV isn't (0.5, 0.5)
+// because that point lies on both triangles of the explosion's quad.
+const Vector3 DEFAULT_EXPLOSION_LIGHT_COLOR = Vector3(1.0f, 0.75f, 0.375f);
+const Vector2 DEFAULT_EXPLOSION_LIGHT_UV = Vector2(0.45f, 0.45f);
+const float DEFAULT_EXPLOSION_LIGHT_FALLOFF = 100.0f; // falloff / d^2 = 1 at 10 m
 // List of all the global animated materials used in the current mission.
 // Instance events still have an entry in this array, but they are "templates" used
 // to add ATCs to g_AnimatedInstMaterials below
@@ -1366,6 +1372,16 @@ void ReadMaterialLine(char* buf, Material* curMaterial, char *OPTname) {
 	else if (_stricmp(param, "light_angle") == 0) {
 		curMaterial->LightAngle = cos(fValue * DEG_TO_RAD);
 	}
+	else if (_stricmp(param, "light_strength") == 0) {
+		// Scales the light (Light), wherever it lights: the ships and the clouds
+		curMaterial->LightStrength = max(0.0f, fValue);
+		curMaterial->LightStrengthSet = true;
+	}
+	else if (_stricmp(param, "light_cloud_strength") == 0) {
+		// Scales the light again, on the volumetric clouds only
+		curMaterial->LightCloudStrength = max(0.0f, fValue);
+		curMaterial->LightCloudStrengthSet = true;
+	}
 	else if (_stricmp(param, "NoBloom") == 0) {
 		curMaterial->NoBloom = (bool)fValue;
 		//log_debug("[DBG] NoBloom: %d", curMaterial->NoBloom);
@@ -1887,6 +1903,30 @@ void ReadMaterialLine(char* buf, Material* curMaterial, char *OPTname) {
 /// <param name="sFileName"></param>
 /// <param name="verbose"></param>
 /// <returns>Returns true if the file could be loaded successfully</returns>
+/*
+ * The default light_cloud_strength of some materials, when neither their section nor the file's
+ * [Default] sets it: the Imperial Star Destroyers' engine glows light the clouds more
+ * (ImperialStarDestroyer*.mat: [EngineGlow] 20, [EngineGlow_Small] 3). -1: no special default.
+ */
+static float DefaultLightCloudStrength(const char *sFileName, const std::vector<TexnameType> &texnames)
+{
+	// The file's name, without its folder
+	const char *name = sFileName;
+	for (const char *c = sFileName; *c; c++)
+		if (*c == '\\' || *c == '/')
+			name = c + 1;
+	if (_strnicmp(name, "ImperialStarDestroyer", strlen("ImperialStarDestroyer")) != 0)
+		return -1.0f;
+	for (const TexnameType &texname : texnames)
+	{
+		if (_stricmp(texname.name, "EngineGlow") == 0)
+			return 20.0f;
+		if (_stricmp(texname.name, "EngineGlow_Small") == 0)
+			return 3.0f;
+	}
+	return -1.0f;
+}
+
 bool LoadIndividualMATParams(char *OPTname, char *sFileName, bool verbose) {
 	// Do not load materials for OPTs while the Skirmish selection screen is displayed:
 	if (InSkirmishShipScreen())
@@ -1948,6 +1988,10 @@ bool LoadIndividualMATParams(char *OPTname, char *sFileName, bool verbose) {
 			strncpy_s(craftMat.OPTname, OPTname, MAX_OPT_NAME);
 
 			curMaterialTexDef.material = g_DefaultGlobalMaterial;
+			// The explosions' light defaults. The keys read from the file below override them.
+			curMaterialTexDef.material.Light = DEFAULT_EXPLOSION_LIGHT_COLOR;
+			curMaterialTexDef.material.LightUVCoordPos = DEFAULT_EXPLOSION_LIGHT_UV;
+			curMaterialTexDef.material.LightFalloff = DEFAULT_EXPLOSION_LIGHT_FALLOFF;
 			strncpy_s(curMaterialTexDef.texname, "Default", MAX_TEXNAME);
 			// The default material will always be in slot 0:
 			craftMat.MaterialList.push_back(curMaterialTexDef);
@@ -2053,6 +2097,14 @@ bool LoadIndividualMATParams(char *OPTname, char *sFileName, bool verbose) {
 					curMaterialTexDef.material.bInstanceMaterial = false;
 					curMaterialTexDef.material.bIsDefaultMaterial = false;
 					curMaterialTexDef.material.ClearATCIndices();
+					// Some materials light the clouds more by default (the section's own
+					// light_cloud_strength, read below, or the [Default]'s overrides it)
+					if (!curMaterialTexDef.material.LightCloudStrengthSet)
+					{
+						const float cloudStrength = DefaultLightCloudStrength(sFileName, texnameList);
+						if (cloudStrength >= 0.0f)
+							curMaterialTexDef.material.LightCloudStrength = cloudStrength;
+					}
 					// For new materials, use the default global material;
 					//curMaterialTexDef.material = g_DefaultGlobalMaterial;
 				}

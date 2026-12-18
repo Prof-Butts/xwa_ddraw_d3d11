@@ -50,6 +50,7 @@ Backdrops messages look like:
 #include "SteamVRRenderer.h"
 #include "DirectSBSRenderer.h"
 #include "XwaTextureData.h"
+#include "Clouds.h"
 
 #include <DDSTextureLoader.h>
 #include <WICTextureLoader.h>
@@ -3023,6 +3024,8 @@ HRESULT D3dOptCreateTextureColorLight(XwaD3DInfo* d3dInfo, OptNode* textureNode,
 	// We can piggy-back on this hook to load the cubemaps while the mission is loading.
 	// This isn't a very elegant solution, but it should get the job done
 	LoadMissionCubeMaps();
+	// The same for the clouds: their settings, and their noise if the mission has clouds
+	PrepareCloudsForMission();
 
 	if (g_colorMapBuffer == nullptr)
 		g_colorMapBuffer = new std::vector<unsigned char>();

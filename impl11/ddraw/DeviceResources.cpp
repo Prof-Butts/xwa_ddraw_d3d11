@@ -115,6 +115,24 @@
 #include "../Debug/GTAOGIVR.h"
 #include "../Debug/GITemporal.h"
 #include "../Debug/GITemporalVR.h"
+#include "../Debug/FogGrid.h"
+#include "../Debug/FogGridVR.h"
+#include "../Debug/Clouds.h"
+#include "../Debug/CloudsVR.h"
+#include "../Debug/CloudsUpsample.h"
+#include "../Debug/CloudsUpsampleVR.h"
+#include "../Debug/CloudsTemporal.h"
+#include "../Debug/CloudsTemporalVR.h"
+#include "../Debug/CloudsEmitterTiles.h"
+#include "../Debug/CloudsEmitterTilesVR.h"
+#include "../Debug/CloudsEmitterSelect.h"
+#include "../Debug/LightClustersBuild.h"
+#include "../Debug/CloudsFroxels.h"
+#include "../Debug/CloudsFroxelSurface.h"
+#include "../Debug/CloudsFroxelSurfaceVR.h"
+#include "../Debug/CloudsEmitterTreeBase.h"
+#include "../Debug/CloudsEmitterTreeBaseVR.h"
+#include "../Debug/CloudsEmitterTreeReduce.h"
 #include "../Debug/GTAOBitmask.h"
 #include "../Debug/GTAOBitmaskVR.h"
 #include "../Debug/GIDenoise.h"
@@ -229,6 +247,24 @@
 #include "../Release/GTAOGIVR.h"
 #include "../Release/GITemporal.h"
 #include "../Release/GITemporalVR.h"
+#include "../Release/FogGrid.h"
+#include "../Release/FogGridVR.h"
+#include "../Release/Clouds.h"
+#include "../Release/CloudsVR.h"
+#include "../Release/CloudsUpsample.h"
+#include "../Release/CloudsUpsampleVR.h"
+#include "../Release/CloudsTemporal.h"
+#include "../Release/CloudsTemporalVR.h"
+#include "../Release/CloudsEmitterTiles.h"
+#include "../Release/CloudsEmitterTilesVR.h"
+#include "../Release/CloudsEmitterSelect.h"
+#include "../Release/LightClustersBuild.h"
+#include "../Release/CloudsFroxels.h"
+#include "../Release/CloudsFroxelSurface.h"
+#include "../Release/CloudsFroxelSurfaceVR.h"
+#include "../Release/CloudsEmitterTreeBase.h"
+#include "../Release/CloudsEmitterTreeBaseVR.h"
+#include "../Release/CloudsEmitterTreeReduce.h"
 #include "../Release/GTAOBitmask.h"
 #include "../Release/GTAOBitmaskVR.h"
 #include "../Release/GIDenoise.h"
@@ -1758,6 +1794,7 @@ HRESULT DeviceResources::OnSizeChanged(HWND hWnd, DWORD dwWidth, DWORD dwHeight)
 	g_bPrevPlayerInHangar = false;
 	// Reset the FOV application flag
 	g_bCustomFOVApplied = false;
+	g_bCustomFOVReady = false; // The projection isn't valid until the FOV is applied again
 	// Force the recomputation of y_center for the next cockpit
 	g_bYCenterHasBeenFixed = false;
 	// Reset scene variables
@@ -2151,14 +2188,18 @@ HRESULT DeviceResources::OnSizeChanged(HWND hWnd, DWORD dwWidth, DWORD dwHeight)
 	}
 
 	this->_backBuffer.Release();
-	if (g_b3DVisionEnabled && g_b3DVisionForceFullScreen) {
-		// Exit Full-screen mode if necessary before releasing the swapchain
+	{
+		// Exit full-screen mode before releasing the swap chain: DXGI raises an exception
+		// (0x087A0001, DXGI_ERROR_INVALID_CALL) when a full-screen swap chain is released.
+		// Not only 3D Vision goes full-screen: DXGI's own Alt+Enter does too, and XWA calls
+		// SetDisplayMode -> OnSizeChanged when it changes resolution (menus <-> flight).
 		IDXGIOutput *pTarget = nullptr;
 		BOOL bFullScreen = FALSE;
 		if (this->_swapChain != nullptr && SUCCEEDED(this->_swapChain->GetFullscreenState(&bFullScreen, &pTarget))) {
 			if (bFullScreen)
 				this->_swapChain->SetFullscreenState(FALSE, NULL);
-			pTarget->Release();
+			if (pTarget != nullptr) // NULL when windowed
+				pTarget->Release();
 		}
 	}
 	this->_swapChain.Release();
@@ -4715,6 +4756,63 @@ HRESULT DeviceResources::LoadMainResources()
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_StarDebug, sizeof(g_StarDebug), nullptr, &_starDebugPS)))
 		return hr;
 
+	// TEMPORARY (fog, step 2): the world-anchored test grid
+	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_FogGrid, sizeof(g_FogGrid), nullptr, &_fogGridPS)))
+		return hr;
+	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_FogGridVR, sizeof(g_FogGridVR), nullptr, &_fogGridPS_VR)))
+		return hr;
+
+	// Volumetric clouds. Shader model 5.0: only with feature level 11. Without it, there are no clouds.
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_Clouds, sizeof(g_Clouds), nullptr, &_cloudsPS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsVR, sizeof(g_CloudsVR), nullptr, &_cloudsPS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsUpsample, sizeof(g_CloudsUpsample), nullptr, &_cloudsUpsamplePS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsUpsampleVR, sizeof(g_CloudsUpsampleVR), nullptr, &_cloudsUpsamplePS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsTemporal, sizeof(g_CloudsTemporal), nullptr, &_cloudsTemporalPS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsTemporalVR, sizeof(g_CloudsTemporalVR), nullptr, &_cloudsTemporalPS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTiles, sizeof(g_CloudsEmitterTiles), nullptr, &_cloudsEmitterTilesCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTilesVR, sizeof(g_CloudsEmitterTilesVR), nullptr, &_cloudsEmitterTilesCS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterSelect, sizeof(g_CloudsEmitterSelect), nullptr, &_cloudsEmitterSelectCS)))
+		return hr;
+	// The dynamic lights' clusters. Shader model 5.0 too.
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_LightClustersBuild, sizeof(g_LightClustersBuild), nullptr, &_lightClustersBuildCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsFroxels, sizeof(g_CloudsFroxels), nullptr, &_cloudsFroxelsCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsFroxelSurface, sizeof(g_CloudsFroxelSurface), nullptr, &_cloudsFroxelSurfaceCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsFroxelSurfaceVR, sizeof(g_CloudsFroxelSurfaceVR), nullptr, &_cloudsFroxelSurfaceCS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTreeBase, sizeof(g_CloudsEmitterTreeBase), nullptr, &_cloudsEmitterTreeBaseCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTreeBaseVR, sizeof(g_CloudsEmitterTreeBaseVR), nullptr, &_cloudsEmitterTreeBaseCS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTreeReduce, sizeof(g_CloudsEmitterTreeReduce), nullptr, &_cloudsEmitterTreeReduceCS)))
+		return hr;
+
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))
 		return hr;
 
@@ -5260,6 +5358,63 @@ HRESULT DeviceResources::LoadResources()
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_StarDebug, sizeof(g_StarDebug), nullptr, &_starDebugPS)))
 		return hr;
 
+	// TEMPORARY (fog, step 2): the world-anchored test grid
+	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_FogGrid, sizeof(g_FogGrid), nullptr, &_fogGridPS)))
+		return hr;
+	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_FogGridVR, sizeof(g_FogGridVR), nullptr, &_fogGridPS_VR)))
+		return hr;
+
+	// Volumetric clouds. Shader model 5.0: only with feature level 11. Without it, there are no clouds.
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_Clouds, sizeof(g_Clouds), nullptr, &_cloudsPS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsVR, sizeof(g_CloudsVR), nullptr, &_cloudsPS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsUpsample, sizeof(g_CloudsUpsample), nullptr, &_cloudsUpsamplePS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsUpsampleVR, sizeof(g_CloudsUpsampleVR), nullptr, &_cloudsUpsamplePS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsTemporal, sizeof(g_CloudsTemporal), nullptr, &_cloudsTemporalPS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsTemporalVR, sizeof(g_CloudsTemporalVR), nullptr, &_cloudsTemporalPS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTiles, sizeof(g_CloudsEmitterTiles), nullptr, &_cloudsEmitterTilesCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTilesVR, sizeof(g_CloudsEmitterTilesVR), nullptr, &_cloudsEmitterTilesCS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterSelect, sizeof(g_CloudsEmitterSelect), nullptr, &_cloudsEmitterSelectCS)))
+		return hr;
+	// The dynamic lights' clusters. Shader model 5.0 too.
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_LightClustersBuild, sizeof(g_LightClustersBuild), nullptr, &_lightClustersBuildCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsFroxels, sizeof(g_CloudsFroxels), nullptr, &_cloudsFroxelsCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsFroxelSurface, sizeof(g_CloudsFroxelSurface), nullptr, &_cloudsFroxelSurfaceCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsFroxelSurfaceVR, sizeof(g_CloudsFroxelSurfaceVR), nullptr, &_cloudsFroxelSurfaceCS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTreeBase, sizeof(g_CloudsEmitterTreeBase), nullptr, &_cloudsEmitterTreeBaseCS)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTreeBaseVR, sizeof(g_CloudsEmitterTreeBaseVR), nullptr, &_cloudsEmitterTreeBaseCS_VR)))
+		return hr;
+	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
+		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTreeReduce, sizeof(g_CloudsEmitterTreeReduce), nullptr, &_cloudsEmitterTreeReduceCS)))
+		return hr;
+
 	if (FAILED(hr = this->_d3dDevice->CreatePixelShader(g_LavaPixelShader, sizeof(g_LavaPixelShader), nullptr, &_lavaPS)))
 		return hr;
 
@@ -5575,8 +5730,8 @@ HRESULT DeviceResources::LoadResources()
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_ssaoConstantBuffer)))
 		return hr;
 
-	constantBufferDesc.ByteWidth = 1408;
-	static_assert(sizeof(PSShadingSystemCB) == 1408, "sizeof(PSShadingSystemCB) must be 1408");
+	constantBufferDesc.ByteWidth = 1440;
+	static_assert(sizeof(PSShadingSystemCB) == 1440, "sizeof(PSShadingSystemCB) must be 1440");
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_shadingSysBuffer)))
 		return hr;
 
@@ -5590,6 +5745,24 @@ HRESULT DeviceResources::LoadResources()
 	constantBufferDesc.ByteWidth = 512;
 	static_assert(sizeof(GITemporalCBuffer) == 512, "sizeof(GITemporalCBuffer) must be 512");
 	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_giTemporalConstantBuffer)))
+		return hr;
+
+	// TEMPORARY (fog, step 2): the world-anchored test grid
+	constantBufferDesc.ByteWidth = 272;
+	static_assert(sizeof(FogGridCBuffer) == 272, "sizeof(FogGridCBuffer) must be 272");
+	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_fogGridConstantBuffer)))
+		return hr;
+
+	// Volumetric clouds
+	constantBufferDesc.ByteWidth = 944;
+	static_assert(sizeof(CloudsCBuffer) == 944, "sizeof(CloudsCBuffer) must be 944");
+	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_cloudsConstantBuffer)))
+		return hr;
+
+	// The dynamic lights' clusters' constant buffer
+	constantBufferDesc.ByteWidth = 256;
+	static_assert(sizeof(LightClustersCBuffer) == 256, "sizeof(LightClustersCBuffer) must be 256");
+	if (FAILED(hr = this->_d3dDevice->CreateBuffer(&constantBufferDesc, nullptr, &this->_lightClustersConstantBuffer)))
 		return hr;
 
 	// Create the constant buffer for the main pixel shader
@@ -5885,6 +6058,21 @@ void DeviceResources::InitPSConstantBufferGITemporal(const GITemporalCBuffer* ps
 {
 	this->_d3dDeviceContext->UpdateSubresource(this->_giTemporalConstantBuffer.Get(), 0, nullptr, psCBuffer, 0, 0);
 	this->_d3dDeviceContext->PSSetConstantBuffers(13, 1, this->_giTemporalConstantBuffer.GetAddressOf());
+}
+
+// TEMPORARY (fog, step 2): shares b13 with InitPSConstantBufferGITemporal(), which binds its own
+// buffer every time it's used
+void DeviceResources::InitPSConstantBufferFogGrid(const FogGridCBuffer* psCBuffer)
+{
+	this->_d3dDeviceContext->UpdateSubresource(this->_fogGridConstantBuffer.Get(), 0, nullptr, psCBuffer, 0, 0);
+	this->_d3dDeviceContext->PSSetConstantBuffers(13, 1, this->_fogGridConstantBuffer.GetAddressOf());
+}
+
+// Shares b13 with the other full-screen passes that use it: each one binds its own buffer
+void DeviceResources::InitPSConstantBufferClouds(const CloudsCBuffer* psCBuffer)
+{
+	this->_d3dDeviceContext->UpdateSubresource(this->_cloudsConstantBuffer.Get(), 0, nullptr, psCBuffer, 0, 0);
+	this->_d3dDeviceContext->PSSetConstantBuffers(13, 1, this->_cloudsConstantBuffer.GetAddressOf());
 }
 
 void DeviceResources::InitVSConstantBuffer2D(ID3D11Buffer** buffer, const float parallax,

@@ -440,6 +440,11 @@ typedef struct PSShadingSystemCBStruct {
 	float gi_filtered_shadow;  // pbr_gi_filtered_shadows: 1, the bounce light reads the filtered RT shadow mask (t24)
 	float gi_lava_intensity;  // pbr_gi_lava_intensity: multiplies the lava's light as an emitter (LAVA_EMITTER_MASK)
 	// 1408 bytes
+	float cluster_scene_rect[4]; // The light clusters' scene: xy its top-left, zw its size (pixels; LightClustersDefs.h)
+	// 1424 bytes
+	float clustered_lights;      // 1: the dynamic lights come from the light clusters (t26, t27), not LightPoint* (pbr_clustered_lights)
+	float clustered_unused[3];
+	// 1440 bytes
 } PSShadingSystemCB;
 
 // The settings of the GTAO passes (ssao_type = PBR_GI). See GTAOCBuffer.h.
@@ -507,6 +512,165 @@ typedef struct GITemporalCBufferStruct {
 	float curProjView[2][16];
 	// 512 bytes
 } GITemporalCBuffer;
+
+// TEMPORARY (fog, step 2): the world-anchored test grid (FogGridCommon.h). It shares register
+// b13 with GITemporalCBuffer: each pass binds its own buffer before drawing.
+typedef struct FogGridCBufferStruct {
+	float invProjEye[2][16];   // VR: inverse(projEyeMatrix[eye]) (Matrix4 layout)
+	// 128 bytes
+	float viewToWorld[3][4];   // Rows: the camera's axes (X right, Y up, Z forward) -> XWA's world axes
+	// 176 bytes
+	float proj[4];             // Flat mode: projectionValue1, projectionDeltaX, projectionDeltaY
+	float viewportScale[4];
+	float viewport[4];         // The scene's viewport: TopLeftX, TopLeftY, Width, Height (pixels)
+	// 224 bytes
+	float camOfs[3];           // The camera's world position modulo gridSpacing (m)
+	float gridSpacing;
+	// 240 bytes
+	float fullSize[2];
+	float vrMode;
+	float lineWidth;           // radians
+	// 256 bytes
+	float maxDist;
+	float unused[3];
+	// 272 bytes
+} FogGridCBuffer;
+
+// Volumetric clouds (CloudsCommon.h, Clouds.cpp). It shares register b13 with GITemporalCBuffer
+// and FogGridCBuffer: each pass binds its own buffer before drawing. The first fields are the
+// view ray's (WorldRayCommon.h), filled by FillWorldRayCB().
+// The dynamic lights (lasers, explosions, light-emitting materials) that SetLights() keeps each
+// frame: all of them go to the light clusters (LightClustersDefs.h), the first (the nearest)
+// MAX_CB_POINT_LIGHTS to the shading system's constant buffer
+#define MAX_DYNAMIC_LIGHTS 256
+
+// DynamicLight in LightClustersDefs.h
+typedef struct DynamicLightGPUStruct {
+	float posFalloff[4];    // xyz: metric camera space with Z negated (like LightPoint); w: falloff (0: a laser)
+	float colorRangeSqr[4]; // rgb: the color; w: the range^2 (0: no limit)
+	float dirConeCos[4];    // xyz: the cone's direction; w: its cosine (0: no cone)
+	float extra[4];         // x: light_cloud_strength
+} DynamicLightGPU;
+
+// LightClustersCB.h. The first fields are the view ray's (WorldRayCommon.h), filled by FillWorldRayCB().
+typedef struct LightClustersCBufferStruct {
+	float invProjEye[2][16];
+	// 128 bytes
+	float viewToWorld[3][4];
+	// 176 bytes
+	float proj[4];
+	float viewportScale[4];
+	float viewport[4];
+	// 224 bytes
+	float fullSize[2];
+	float vrMode;
+	float numDynamicLights;
+	// 240 bytes
+	float clusterUnused[4];
+	// 256 bytes
+} LightClustersCBuffer;
+
+typedef struct CloudsCBufferStruct {
+	float invProjEye[2][16];   // VR: inverse(projEyeMatrix[eye]) (Matrix4 layout)
+	// 128 bytes
+	float viewToWorld[3][4];   // Rows: the camera's axes (X right, Y up, Z forward) -> XWA's world axes
+	// 176 bytes
+	float proj[4];             // Flat mode: projectionValue1, projectionDeltaX, projectionDeltaY
+	float viewportScale[4];
+	float viewport[4];         // The scene's viewport: TopLeftX, TopLeftY, Width, Height (pixels)
+	// 224 bytes
+	float fullSize[2];
+	float vrMode;
+	float cloudSteps;          // The number of samples along the ray
+	// 240 bytes
+	float baseOrigin[3];       // The camera's position in the base texture's tile (0..1)
+	float baseInvTile;         // 1 / the base texture's tile size (1/m)
+	// 256 bytes
+	float detailOrigin[3];
+	float detailInvTile;
+	// 272 bytes
+	float cloudColor[3];       // The cloud's color (albedo)
+	float coverage;
+	// 288 bytes
+	float softness;
+	float detail;
+	float extinction;          // 1/m at full density
+	float range;               // m
+	// 304 bytes
+	float rangeFadeStart;      // m
+	float reticleInScene;      // Flat mode: 1 if the lighting pass blended the reticle into the scene
+	float lightSteps;          // Samples toward the brightest light, for its shadow (0: no shadow)
+	float lightDist;           // m: how far those samples reach
+	// 320 bytes
+	float ambientLight[3];     // The fill light
+	float phaseG;              // The forward lobe's Henyey-Greenstein g
+	// 336 bytes
+	float numLights;           // The lights below, the brightest first
+	float tonemap;             // 1: the scene is already tonemapped (the new PBR shading)
+	float exposure;            // Its exposure (exposure_mult)
+	float dynamicLightStrength; // Scales the lasers', explosions' and light emitters' light (0: off)
+	// 352 bytes
+	float lightDir[4][4];      // xyz: toward the light, in XWA's world axes
+	float lightColor[4][4];    // rgb: the light's color * LightStrength
+	// 480 bytes
+	float dynamicLightCloudStrength[MAX_CB_POINT_LIGHTS]; // Per dynamic light (LightPoint*): light_cloud_strength
+	// 544 bytes
+	float fadeAxis[3];         // The layers' "up" (FadeAxis), unit length, in XWA's world axes
+	float fadeCamAlt;          // m: the camera's altitude along fadeAxis minus FadeStart
+	// 560 bytes
+	float fadeInvWidth;        // 1 / (FadeEnd - FadeStart), 1/m
+	float upperCoverage;       // The coverage past FadeEnd
+	float upperExtinction;     // The extinction past FadeEnd (1/m)
+	float fadeEnabled;         // 1: the clouds change from the lower layer to the upper one along fadeAxis
+	// 576 bytes
+	// The march runs at 1 / marchScale of the resolution, each texel q for the screen pixel
+	// q * marchScale + marchOffset; the upscale pass brings it back (CloudsUpsampleCommon.h)
+	float marchScale;          // 1: full resolution, 2: half, 4: quarter
+	float marchOffset[2];      // Pixels, 0..marchScale - 1
+	float blueNoise;           // 1: the samples' per-pixel offset comes from the blue noise (t3)
+	// 592 bytes
+	// The temporal filter (CloudsTemporalCommon.h): the previous frame's camera and projection
+	float prevProjEye[2][16];  // VR: the eyes' projections (Matrix4 layout)
+	// 720 bytes
+	float reprojView[3][4];    // Rows: this frame's camera axes -> the previous frame's (xyz), and the translation (w, m)
+	// 768 bytes
+	float prevProj[4];         // Flat mode: the previous frame's proj, viewportScale and viewport
+	float prevViewportScale[4];
+	float prevViewport[4];
+	// 816 bytes
+	float frameJitter;         // 0..1: added to the samples' per-pixel offsets, different every frame
+	float historyWeight;       // How much of the history the temporal filter keeps (0: none)
+	float historyValid;        // 1: the history holds the previous frame
+	float temporalUnused;
+	// 832 bytes
+	// The cloud emitters (CloudsEmittersCommon.h)
+	float emitterLights;       // 1: the emitter lights (t4 in the march) light the clouds
+	float emitterStrength;     // EmitterStrength, with the built-in scale
+	float lightVolume;         // LightVolume: 1: the dynamic lights come from the light volume (CloudsFroxelDefs.h)
+	float numDynamicLights;    // The lights in the light clusters' buffer (LightClustersDefs.h)
+	// 848 bytes
+	float fogExtinction;       // MinOpacity: the least extinction anywhere (1/m), the lower layer's
+	float upperFogExtinction;  // UpperMinOpacity: the upper layer's
+	float emitterTreeTop;      // The emitters' hierarchy (CloudsEmitterTreeDefs.h): its top level (a single texel)
+	float emitterTreeOn;       // 1: the light volume takes the emitters from the hierarchy, not the 16 tiles' lights
+	// 864 bytes
+	// With the light volume, the march still evaluates the cone lights per step: their indices in
+	// the dynamic lights' buffer, nearest first (MAX_MARCH_CONES), and how many
+	uint32_t marchCones[16];
+	// 928 bytes
+	float numMarchCones;
+	float marchConesUnused[3];
+	// 944 bytes
+} CloudsCBuffer;
+#define MAX_MARCH_CONES 16 // CloudsCBuffer::marchCones
+
+// A light for the clouds: XWA's global lights, as the ships are lit (Clouds.cpp)
+struct CloudLight
+{
+	float dir[3];      // Toward the light, in XWA's world axes (normalized)
+	float color[3];    // As it lights the ships: g_ShadingSys_PSBuffer.LightColor, 25% for the non-shadow casters
+	bool shadowCaster; // Black level <= 0.95: the sun(s). The others are backdrops (planets, nebulae...).
+};
 
 typedef struct RTConstantsBufferStruct {
 	uint32_t bRTEnable;
@@ -662,12 +826,13 @@ public:
 	Vector3 dir;
 	float falloff;
 	float angle;
+	float cloudStrength; // Scales its light on the volumetric clouds only (light_cloud_strength)
 };
 
 class SmallestK {
 public:
 	// Insert-sort-like algorithm to keep the k smallest elements from a constant flow
-	VectorColor _elems[MAX_CB_POINT_LIGHTS];
+	VectorColor _elems[MAX_DYNAMIC_LIGHTS];
 	int _size;
 
 public:
@@ -679,7 +844,7 @@ public:
 		_size = 0;
 	}
 
-	void insert(Vector3 P, Vector3 col, Vector3 dir={}, float falloff=0.0f, float angle=0.0f);
+	void insert(Vector3 P, Vector3 col, Vector3 dir={}, float falloff=0.0f, float angle=0.0f, float cloudStrength=1.0f);
 	void remove_duplicates();
 };
 

@@ -4751,12 +4751,14 @@ void EffectsRenderer::AddLaserLights(const SceneCompData* scene)
 				N.normalize();
 
 				// Prevent lasers behind the camera: they will cause a very bright flash
+				// light_strength scales the light; light_cloud_strength scales it again on the clouds
 				if (P.z > 0.01)
 					g_LaserList.insert(Vector3(P.x, P.y, P.z),
-						_lastTextureSelected->material.Light,
+						_lastTextureSelected->material.LightStrength * _lastTextureSelected->material.Light,
 						N,
 						_lastTextureSelected->material.LightFalloff,
-						_lastTextureSelected->material.LightAngle);
+						_lastTextureSelected->material.LightAngle,
+						_lastTextureSelected->material.LightCloudStrength);
 				//log_debug("[DBG] LaserLight: %0.1f, %0.1f, %0.1f", P.x, P.y, P.z);
 			}
 		}

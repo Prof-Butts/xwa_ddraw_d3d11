@@ -492,6 +492,10 @@ struct Material {
 	Vector2 LightUVCoordPos;
 	float LightFalloff;
 	float LightAngle;
+	float LightStrength;      // light_strength: scales this light (the ships and the clouds)
+	bool  LightStrengthSet;   // true if the .mat sets light_strength (explosions without it use explosion_light_strength)
+	float LightCloudStrength; // light_cloud_strength: scales it again on the volumetric clouds only
+	bool  LightCloudStrengthSet; // true if the .mat sets light_cloud_strength (see DefaultLightCloudStrength())
 	bool IsLightEmitter;
 	bool  IsLava;
 	float LavaSpeed;
@@ -594,6 +598,10 @@ struct Material {
 		LightUVCoordPos = Vector2(0.1f, 0.5f);
 		LightFalloff = 0.0f;
 		LightAngle = 0.0f;
+		LightStrength = 1.0f;
+		LightStrengthSet = false;
+		LightCloudStrength = 1.0f;
+		LightCloudStrengthSet = false;
 		IsLightEmitter = false;
 		NoBloom = false;
 		IsLava = false;
@@ -987,6 +995,14 @@ typedef struct TexnameStruct {
  Contains all the materials for all the OPTs currently loaded
 */
 extern std::vector<CraftMaterials> g_Materials;
+
+// The explosions' light (Light, light_uv_coord_pos and light_falloff), unless their .mat file
+// (Materials\dat-<GroupId>.mat) sets it. The light is falloff / d^2 times the color: the
+// default falloff gives the full color 10 m from the explosion.
+extern const Vector3 DEFAULT_EXPLOSION_LIGHT_COLOR;
+extern const Vector2 DEFAULT_EXPLOSION_LIGHT_UV;
+extern const float DEFAULT_EXPLOSION_LIGHT_FALLOFF;
+
 // List of all materials with animated textures. OPTs may re-use the same
 // texture several times in different areas. If this texture has an animation,
 // then the animation will be rendered multiple times on the screen. In order

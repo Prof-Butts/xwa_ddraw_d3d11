@@ -162,6 +162,17 @@ TextureCube skybox : register(t21);
 TextureCube prefSkybox : register(t22);
 TextureCube illumSkybox : register(t23);
 
+// The light clusters (pbr_clustered_lights, LightClustersDefs.h): all the dynamic lights, and each
+// cluster's list of them. Typed buffers: this shader is shader model 4.1.
+#include "LightClustersDefs.h"
+Buffer<float4> clusterLights : register(t26);
+Buffer<uint> lightClusters : register(t27);
+#ifdef INSTANCED_RENDERING
+#define DYNAMIC_LIGHTS_VIEW_ID input.viewId
+#else
+#define DYNAMIC_LIGHTS_VIEW_ID 0
+#endif
+
 // We're reusing the same constant buffer used to blur bloom; but here
 // we really only use the amplifyFactor to upscale the SSAO buffer (if
 // it was rendered at half the resolution, for instance)
@@ -761,33 +772,28 @@ void ComputeMaterial(float3 color, float3 albedo, float mask, float gloss_mask, 
 #define L_FADEOUT_B_0 50.0
 #define L_FADEOUT_B_1 1000.0
 #define LIGHT_CONE_SOFTNESS 0.3 // Width of the fade past the cone's edge, in cosine
-float3 ComputeDynamicLights(float3 pos3D, float3 N, float lightOcclusion, float3 lightConeAxis,
-	float lightConeCos)
+// One dynamic light's diffuse light at pos3D (Z inverted, like the light's position P), with
+// GTAO's occlusion. The light: its position P, falloff (0: a laser), color, squared range (0: no
+// limit), and cone (its direction LDir and the cosine of its angle, 0: no cone).
+float3 DynamicLightDiffuse(float3 P, float falloff, float3 color, float rangeSqr, float3 LDir,
+	float angle_falloff_cos, float3 pos3D, float3 N, float lightOcclusion, float3 lightConeAxis, float lightConeCos)
 {
-	float3 laser_light_sum = 0.0;
-	uint i;
-	[loop]
-	for (i = 0; i < num_lasers; i++)
-	{
-		// P is the original point, pos3D has z inverted:
-		// pos3D = (P.xy, -P.z)
-		// LightPoint already comes with z inverted (-z) from ddraw, so we can subtract LightPoint - pos3D
-		// because both points have -z:
-		float3 L = LightPoint[i].xyz - pos3D;
-		const float Z = -LightPoint[i].z; // Z is positive depth
-		const float falloff = LightPoint[i].w;
-		const float3 LDir = LightPointDirection[i].xyz;
-		const float angle_falloff_cos = LightPointDirection[i].w;
-		// The light's squared range (SetLights() in ddraw): past it, its light is too faint
-		// to see, so the rest is skipped. 0: no limit.
-		const float rangeSqr = LightPointColor[i].w;
+	// P is the original point, pos3D has z inverted:
+	// pos3D = (P.xy, -P.z)
+	// LightPoint already comes with z inverted (-z) from ddraw, so we can subtract LightPoint - pos3D
+	// because both points have -z:
+	float3 L = P - pos3D;
+	const float Z = -P.z; // Z is positive depth
 
-		float attenuation, depth_attenuation, angle_attenuation = 1.0f;
-		const float distance_sqr = dot(L, L);
-		[branch]
-		if (rangeSqr > 0.0 && distance_sqr >= rangeSqr)
-			continue;
-		L *= rsqrt(distance_sqr); // Normalize L
+	const float distance_sqr = dot(L, L);
+	float3 result = 0.0;
+	// The light's squared range (SetLights() in ddraw): past it, its light is too faint
+	// to see, so the rest is skipped. 0: no limit.
+	[branch]
+	if (rangeSqr <= 0.0 || distance_sqr < rangeSqr)
+	{
+		float attenuation, depth_attenuation, angle_attenuation = 1.0;
+		L *= rsqrt(max(distance_sqr, 1e-8)); // Normalize L
 		// calculate the attenuation for laser lights
 		if (falloff == 0.0f) {
 			const float depth_attenuation_A = 0.15 * smoothstep(L_FADEOUT_A_1, L_FADEOUT_A_0, Z); // Fade the cockpit flash quickly
@@ -819,7 +825,42 @@ float3 ComputeDynamicLights(float3 pos3D, float3 N, float lightOcclusion, float3
 		// GTAO occlusion: 1 inside the visibility cone, fading to 0 past its edge
 		const float coneVisibility = smoothstep(lightConeCos - LIGHT_CONE_SOFTNESS, lightConeCos, dot(lightConeAxis, L));
 		const float occlusion = lerp(1.0, coneVisibility, lightOcclusion);
-		laser_light_sum += occlusion * depth_attenuation * attenuation * angle_attenuation * diff_val * LightPointColor[i].rgb;
+		result = occlusion * depth_attenuation * attenuation * angle_attenuation * diff_val * color;
+	}
+	return result;
+}
+
+// The dynamic lights' diffuse light at pos3D. With pbr_clustered_lights (clustered_lights), the
+// lights listed in this pixel's cluster (LightClustersDefs.h: any number of lights in the scene,
+// at most MAX_LIGHTS_PER_CLUSTER here; screenPx is the full-resolution pixel, viewId its eye);
+// otherwise the MAX_CB_POINT_LIGHTS nearest ones in the shading system's constant buffer.
+float3 ComputeDynamicLights(float3 pos3D, float3 N, float lightOcclusion, float3 lightConeAxis,
+	float lightConeCos, float2 screenPx, uint viewId)
+{
+	float3 laser_light_sum = 0.0;
+	[branch]
+	if (clustered_lights > 0.5)
+	{
+		const float2 tiles = float2(CLUSTERS_X, CLUSTERS_Y);
+		const int2 tile = clamp(int2(floor((screenPx - cluster_scene_rect.xy) / cluster_scene_rect.zw * tiles)),
+			0, int2(tiles) - 1);
+		const uint base = ClusterOffset(tile.x, tile.y, ClusterSlice(length(pos3D)), viewId);
+		const uint count = min(lightClusters.Load(base), MAX_LIGHTS_PER_CLUSTER);
+		[loop]
+		for (uint n = 0; n < count; n++)
+		{
+			const DynamicLight l = LoadDynamicLight(clusterLights, lightClusters.Load(base + 1 + n));
+			laser_light_sum += DynamicLightDiffuse(l.posFalloff.xyz, l.posFalloff.w, l.colorRangeSqr.rgb,
+				l.colorRangeSqr.w, l.dirConeCos.xyz, l.dirConeCos.w, pos3D, N, lightOcclusion, lightConeAxis, lightConeCos);
+		}
+	}
+	else
+	{
+		[loop]
+		for (uint i = 0; i < num_lasers; i++)
+			laser_light_sum += DynamicLightDiffuse(LightPoint[i].xyz, LightPoint[i].w, LightPointColor[i].rgb,
+				LightPointColor[i].w, LightPointDirection[i].xyz, LightPointDirection[i].w, pos3D, N, lightOcclusion,
+				lightConeAxis, lightConeCos);
 	}
 	return laser_light_sum;
 }
@@ -992,7 +1033,8 @@ float4 main(PixelShaderInput input) : SV_TARGET0
 	}
 
 	float3 radiance = lerp(direct, color, shadeless);
-	radiance += laser_light_intensity * ComputeDynamicLights(pos3D, N, 0.0, float3(0, 0, 1), 0.0);
+	radiance += laser_light_intensity * ComputeDynamicLights(pos3D, N, 0.0, float3(0, 0, 1), 0.0,
+		input.uv * float2(fullWidth, fullHeight), DYNAMIC_LIGHTS_VIEW_ID);
 	return float4(radiance * blendAlpha * (1.0 - emitter) + emitted, blendAlpha);
 }
 #else
@@ -1467,7 +1509,8 @@ PixelShaderOutput main(PixelShaderInput input)
 	// The bent normal is Z+ away from the camera; N and L below are Z+ towards it
 	const float3 lightConeAxis = normalize(float3(gtao.x, gtao.y, -gtao.z));
 	const float lightConeCos = sqrt(saturate(1.0 - ao));
-	const float3 laser_light_sum = ComputeDynamicLights(pos3D, N, lightOcclusion, lightConeAxis, lightConeCos);
+	const float3 laser_light_sum = ComputeDynamicLights(pos3D, N, lightOcclusion, lightConeAxis, lightConeCos,
+		input.pos.xy, DYNAMIC_LIGHTS_VIEW_ID);
 	tmp_color += laser_light_intensity * laser_light_sum;
 
 	// Tonemap and convert back to sRGB

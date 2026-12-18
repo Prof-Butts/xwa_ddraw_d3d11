@@ -48,6 +48,32 @@ SamplerState depthSampler : register(s1);
 Texture2DArray stellarBckTex : register(t2);
 #else
 Texture2D      stellarBckTex : register(t2);
+
+// Flat mode: the volumetric clouds' result this frame (PrimarySurface::RenderClouds(), at
+// 1 / marchScale of the resolution): premultiplied color, alpha = how much the clouds cover the
+// view along each pixel's ray. Unbound without clouds: it reads 0.
+Texture2D      cloudsTex     : register(t3);
+
+// How much light the clouds let through toward the sun: 1 - their coverage around the sun's pixel
+// (uv: full screen), averaged over 5 x 5 texels so that the flare fades smoothly as the sun
+// crosses a cloud's edge, and the clouds' leftover per-frame noise doesn't make it flicker
+float CloudsTransmittanceAtSun(float2 uv)
+{
+	uint w, h;
+	cloudsTex.GetDimensions(w, h);
+	if (w == 0 || h == 0)
+		return 1.0;
+	const int2 q = int2(uv * float2(w, h));
+	float coverage = 0.0;
+	[unroll]
+	for (int dy = -2; dy <= 2; dy++)
+	{
+		[unroll]
+		for (int dx = -2; dx <= 2; dx++)
+			coverage += cloudsTex.Load(int3(clamp(q + int2(dx, dy), 0, int2(w, h) - 1), 0)).a;
+	}
+	return saturate(1.0 - coverage / 25.0);
+}
 #endif
 
 #define INFINITY_Z 30000.0
@@ -219,7 +245,9 @@ float multiRays(vec2 uv, vec2 pos, float freq1, float freq2, float speed)
 }
 
 // Full lens flare (the star spikes have been commented out)
-vec3 lensflare(vec2 coord, vec2 flare_pos, int sun_index)
+// anamorphicWeight scales the horizontal flare: the clouds dim it more than the rest, since it's
+// thin and bright and shows every change in their coverage
+vec3 lensflare(vec2 coord, vec2 flare_pos, int sun_index, float anamorphicWeight)
 {
 	//vec2 main = coord - flare_pos;
 	vec2 uvd  = coord * length(coord);
@@ -277,7 +305,7 @@ vec3 lensflare(vec2 coord, vec2 flare_pos, int sun_index)
 
 	// Add a horizontal flare
 	vec3 flareColor = lerp(1.0, SunColor[sun_index].rgb, SunColor[sun_index].w);
-	c += flareColor * anamorphicFlare(coord - flare_pos);
+	c += anamorphicWeight * flareColor * anamorphicFlare(coord - flare_pos);
 
 	/*
 	// Add hexagonal rays
@@ -394,13 +422,23 @@ PixelShaderOutput main(PixelShaderInput input) {
 	if (backdropLevel < 0.8)
 		return output;
 
+	// The volumetric clouds in front of the sun dim its flare (they're drawn before it)
+#ifdef INSTANCED_RENDERING
+	const float cloudsT = 1.0;
+#else
+	const float cloudsT = CloudsTransmittanceAtSun(SunCoords[0].xy / iResolution.xy);
+	if (cloudsT < 0.01)
+		return output;
+#endif
+
 #undef FLARE_DEBUG
 #ifndef FLARE_DEBUG
 	// The aspect_ratio_comp factor was added for the DirectSBS mode, but while it fixes the aspect
 	// ratio of the flares, it might mess up the position of the centroid.
 	//const float2 aspect_ratio_comp = float2(1.0, mr_vr_aspect_ratio);
 	//output.color.rgb += flare_intensity * lensflare(aspect_ratio_comp * p.xy, aspect_ratio_comp * sunPos, 0);
-	output.color.rgb += flare_intensity * lensflare(p.xy, sunPos, 0);
+	// The horizontal flare only shows through the thinnest clouds: it's gone at 40% coverage
+	output.color.rgb += cloudsT * flare_intensity * lensflare(p.xy, sunPos, 0, smoothstep(0.6, 1.0, cloudsT));
 #else
 	// DEBUG: Draw a reticle instead of the flare: it should appear on top of the sun
 	const float2 aspect_ratio_comp = float2(1.0, mr_vr_aspect_ratio);

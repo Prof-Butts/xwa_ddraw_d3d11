@@ -157,6 +157,7 @@ copy /Y $(TargetPath) "C:\Program Files (x86)\GOG Galaxy\Games\XWAU2025-Full-1.0
     <ClCompile Include="hookexe.cpp" />
     <ClCompile Include="hook_config.cpp" />
     <ClCompile Include="joystick.cpp" />
+    <ClCompile Include="Clouds.cpp" />
     <ClCompile Include="LBVH.cpp" />
     <ClCompile Include="logger.cpp" />
     <ClCompile Include="Materials.cpp" />
@@ -224,6 +225,7 @@ copy /Y $(TargetPath) "C:\Program Files (x86)\GOG Galaxy\Games\XWAU2025-Full-1.0
     <ClInclude Include="hookexe.h" />
     <ClInclude Include="hook_config.h" />
     <ClInclude Include="joystick.h" />
+    <ClInclude Include="Clouds.h" />
     <ClInclude Include="LBVH.h" />
     <ClInclude Include="logger.h" />
     <ClInclude Include="Materials.h" />

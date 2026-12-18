@@ -148,6 +148,8 @@ public:
 	void InitPSConstantShadingSystem(ID3D11Buffer** buffer, const PSShadingSystemCB* psCBuffer);
 	void InitPSConstantBufferGTAO(const GTAOCBuffer* psCBuffer);
 	void InitPSConstantBufferGITemporal(const GITemporalCBuffer* psCBuffer);
+	void InitPSConstantBufferFogGrid(const FogGridCBuffer* psCBuffer); // TEMPORARY (fog, step 2)
+	void InitPSConstantBufferClouds(const CloudsCBuffer* psCBuffer);
 	void InitVSConstantBuffer2D(ID3D11Buffer** buffer, const float parallax, const float aspectRatio, const float scale, const float brightness, const float use_3D);
 	void InitVSConstantBufferHyperspace(ID3D11Buffer ** buffer, const ShadertoyCBuffer * psConstants);
 	void InitVSConstantOPTMeshTransform(ID3D11Buffer ** buffer, const OPTMeshTransformCBuffer *vsConstants);
@@ -539,6 +541,27 @@ public:
 	ComPtr<ID3D11PixelShader> _gtaoGIPS_VR;         // only created with feature level 11)
 	ComPtr<ID3D11PixelShader> _giTemporalPS;        // The indirect light's temporal filter (SM 5.0,
 	ComPtr<ID3D11PixelShader> _giTemporalPS_VR;     // only created with feature level 11)
+	ComPtr<ID3D11PixelShader> _fogGridPS;           // TEMPORARY (fog, step 2): the test grid
+	ComPtr<ID3D11PixelShader> _fogGridPS_VR;
+	ComPtr<ID3D11PixelShader> _cloudsPS;            // Volumetric clouds (CloudsCommon.h)
+	ComPtr<ID3D11PixelShader> _cloudsPS_VR;
+	ComPtr<ID3D11PixelShader> _cloudsUpsamplePS;    // The clouds' upscale (CloudsUpsampleCommon.h)
+	ComPtr<ID3D11PixelShader> _cloudsUpsamplePS_VR;
+	ComPtr<ID3D11PixelShader> _cloudsTemporalPS;    // The clouds' temporal filter (CloudsTemporalCommon.h)
+	ComPtr<ID3D11PixelShader> _cloudsTemporalPS_VR;
+	// The cloud emitters (CloudsEmittersCommon.h): the tiles and the selection of their lights
+	ComPtr<ID3D11ComputeShader> _cloudsEmitterTilesCS;
+	ComPtr<ID3D11ComputeShader> _cloudsEmitterTilesCS_VR;
+	ComPtr<ID3D11ComputeShader> _cloudsEmitterSelectCS;
+	// The dynamic lights' clusters (LightClustersDefs.h) and their TEMPORARY debug view
+	ComPtr<ID3D11ComputeShader> _lightClustersBuildCS;
+	ComPtr<ID3D11ComputeShader> _cloudsFroxelsCS; // The clouds' light volume (CloudsFroxels.hlsl)
+	ComPtr<ID3D11ComputeShader> _cloudsFroxelSurfaceCS; // Its farthest surface per cell column
+	ComPtr<ID3D11ComputeShader> _cloudsFroxelSurfaceCS_VR;
+	// The cloud emitters' hierarchy (CloudsEmitterTreeDefs.h): its base level and the 2x2 sums
+	ComPtr<ID3D11ComputeShader> _cloudsEmitterTreeBaseCS;
+	ComPtr<ID3D11ComputeShader> _cloudsEmitterTreeBaseCS_VR;
+	ComPtr<ID3D11ComputeShader> _cloudsEmitterTreeReduceCS;
 	ComPtr<ID3D11PixelShader> _giDenoisePS;         // Indirect light: the denoise filter
 	ComPtr<ID3D11PixelShader> _giDenoisePS_VR;
 	ComPtr<ID3D11PixelShader> _giBlurPS;            // Indirect light: the wider filter (pbr_gi_blur_radius)
@@ -648,6 +671,9 @@ public:
 	ComPtr<ID3D11Buffer> _shadingSysBuffer;
 	ComPtr<ID3D11Buffer> _gtaoConstantBuffer;
 	ComPtr<ID3D11Buffer> _giTemporalConstantBuffer;
+	ComPtr<ID3D11Buffer> _fogGridConstantBuffer;   // TEMPORARY (fog, step 2)
+	ComPtr<ID3D11Buffer> _cloudsConstantBuffer;
+	ComPtr<ID3D11Buffer> _lightClustersConstantBuffer;
 	ComPtr<ID3D11Buffer> _PSConstantBuffer;
 	ComPtr<ID3D11Buffer> _PSConstantBufferDC;
 	ComPtr<ID3D11Buffer> _barrelConstantBuffer;

@@ -2690,6 +2690,10 @@ bool LoadSSAOParams() {
 			else if (_stricmp(param, "pbr_gi_enabled") == 0) {
 				g_bPBRGIEnabled = (bool)fValue;
 			}
+			else if (_stricmp(param, "pbr_clustered_lights") == 0) {
+				// 1: the new PBR shading reads the dynamic lights from the light clusters (no 16-light cap)
+				g_bPBRClusteredLights = (bool)fValue;
+			}
 			else if (_stricmp(param, "pbr_gi_debug") == 0) {
 				g_iPBRGIDebug = (int)fValue;
 			}
@@ -3391,6 +3395,10 @@ bool LoadSSAOParams() {
 			}
 			else if (_stricmp(param, "enable_explosion_lights") == 0) {
 				g_bEnableExplosionLights = (bool)fValue;
+			}
+			else if (_stricmp(param, "explosion_light_strength") == 0) {
+				// The light_strength of the explosions whose .mat doesn't set it
+				g_fExplosionLightStrength = max(0.0f, fValue);
 			}
 			else if (_stricmp(param, "sqr_attenuation") == 0) {
 				g_ShadingSys_PSBuffer.sqr_attenuation = fValue;

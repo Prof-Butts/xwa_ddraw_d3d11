@@ -523,6 +523,10 @@ int MakeKeyFromGroupIdImageId(int groupId, int imageId);
 float g_fCurrentShipFocalLength = 0.0f; // Gets populated from the current DC "xwahacker_fov" file (if one is provided).
 float g_fCurrentShipLargeFocalLength = 0.0f; // Gets populated from the current "xwahacker_large_fov" DC file (if one is provided).
 bool g_bCustomFOVApplied = false;  // Becomes true in PrimarySurface::Flip once the custom FOV has been applied. Reset to false in DeviceResources::OnSizeChanged
+// True once the custom FOV has been applied since the last resolution change. Unlike g_bCustomFOVApplied, it
+// isn't cleared when the FOV is only being re-applied (cockpit toggles, FOV hotkeys, Ctrl+V): the projection
+// is still valid then, so the effects that need it (the clouds) don't have to skip a frame.
+bool g_bCustomFOVReady = false;
 bool g_bLastFrameWasExterior = false; // Keeps track of the state of the exterior camera on the last frame
 /*
 The current ship-heading + viewmatrix transform. Transforms from XWA's 3D (forward = Y+) into Shader system (forward = Z+)
@@ -652,10 +656,17 @@ bool g_bAutoGreeblesEnabled = true;
 bool g_bShowBlastMarks = true;
 float g_fBlastMarkOfsX = 0.0f, g_fBlastMarkOfsY = 0.0f;
 bool g_bEnableDeveloperMode = false;
+bool g_bShowPlayerPosDiag = false; // TEMPORARY (fog): Ctrl+Alt+P shows the player's global position
+bool g_bFogGridTest = false;       // TEMPORARY (fog, step 2): Ctrl+Alt+B draws the world-anchored test grid
 
 SmallestK g_LaserList;
 bool g_bEnableLaserLights = false;
 bool g_bEnableExplosionLights = true;
+// explosion_light_strength (SSAO.cfg): the light_strength of the explosions whose .mat doesn't set it
+float g_fExplosionLightStrength = 0.2f;
+// pbr_clustered_lights (SSAO.cfg): the new PBR shading reads the dynamic lights from the light
+// clusters (any number of them, culled per cluster) instead of the 16 nearest ones
+bool g_bPBRClusteredLights = true;
 bool g_b3DSunPresent = false;
 bool g_b3DSkydomePresent = false;
 
@@ -2509,7 +2520,9 @@ void Direct3DDevice::AddLaserLights(LPD3DINSTRUCTION instruction, UINT curIndex,
 		float u, v;
 		if (IsInsideTriangle(UV, UV0, UV1, UV2, &u, &v)) {
 			P = tempv0 + u * (tempv2 - tempv0) + v * (tempv1 - tempv0);
-			g_LaserList.insert(P, texture->_textureData.material.Light);
+			// light_strength scales the light; light_cloud_strength scales it again on the clouds
+			g_LaserList.insert(P, texture->_textureData.material.LightStrength * texture->_textureData.material.Light,
+				{}, 0.0f, 0.0f, texture->_textureData.material.LightCloudStrength);
 		}
 
 		if (!g_config.D3dHookExists) triangle++;
@@ -2525,14 +2538,13 @@ void Direct3DDevice::AddExplosionLights(LPD3DINSTRUCTION instruction, UINT curIn
 	Vector2 UV0, UV1, UV2, UV = texture->material.LightUVCoordPos;
 	Vector3 Light = texture->material.Light;
 	float falloff = texture->material.LightFalloff;
+	// Explosions with a .mat file get these defaults when it's loaded (LoadIndividualMATParams()),
+	// and its own Light, light_uv_coord_pos and light_falloff override them. The ones without a
+	// .mat file get them here.
 	if (abs(Light.x) <= 0.0001f && abs(Light.y) <= 0.0001f && abs(Light.z) <= 0.0001f) {
-		// This explosion's light and UV are not initialized. Provide some
-		// default values...
-
-		// We don't use (0.5, 0.5) because this coordinate will be contained in both
-		// triangles making up the explosion quad
-		UV = Vector2(0.45f, 0.45f);
-		Light = DEFAULT_EXPLOSION_COLOR;
+		// This explosion's light and UV are not initialized: use the defaults...
+		UV = DEFAULT_EXPLOSION_LIGHT_UV;
+		Light = DEFAULT_EXPLOSION_LIGHT_COLOR;
 
 		// ... then write these values back to the texture
 		texture->material.LightUVCoordPos = UV;
@@ -2541,7 +2553,7 @@ void Direct3DDevice::AddExplosionLights(LPD3DINSTRUCTION instruction, UINT curIn
 
 	// If the falloff isn't set for this explosion, then set a default value
 	if (falloff == 0.0f) {
-		falloff = DEFAULT_DYNAMIC_LIGHT_FALLOFF;
+		falloff = DEFAULT_EXPLOSION_LIGHT_FALLOFF;
 		texture->material.LightFalloff = falloff;
 	}
 
@@ -2569,10 +2581,19 @@ void Direct3DDevice::AddExplosionLights(LPD3DINSTRUCTION instruction, UINT curIn
 		float u, v;
 		if (IsInsideTriangle(UV, UV0, UV1, UV2, &u, &v)) {
 			P = tempv0 + u * (tempv2 - tempv0) + v * (tempv1 - tempv0);
-			// Don't add lights that are too close to the origin: they'll produce an annoying
-			// white flash
-			if (fabs(P.x > 2.5f) && fabs(P.y > 2.5f) && fabs(P.z > 2.5f))
-				g_LaserList.insert(P, Light, {}, falloff, 0.0f);
+			// InverseTransformProjectionScreen() gives XWA's camera axes, where Y points down. The
+			// lights are in the G-buffer's metric space (Y up), like the lasers' (AddLaserLights()
+			// in EffectsRenderer.cpp flips Y too). Without this, the light was mirrored vertically.
+			P.y = -P.y;
+			// Don't add lights within 2.5 m of the camera (explosions inside the cockpit): they'll
+			// produce an annoying white flash. This used to test fabs(P.x > 2.5f) && ..., which
+			// only kept the explosions right of and below the view's center.
+			if (P.x * P.x + P.y * P.y + P.z * P.z > 2.5f * 2.5f)
+				// light_strength scales the light (without it in the .mat, explosion_light_strength);
+				// light_cloud_strength scales it again on the clouds
+				g_LaserList.insert(P, (texture->material.LightStrengthSet ? texture->material.LightStrength :
+					g_fExplosionLightStrength) * Light, {}, falloff, 0.0f,
+					texture->material.LightCloudStrength);
 		}
 
 		if (!g_config.D3dHookExists) triangle++;
@@ -2655,6 +2676,19 @@ void ComputeCoordsFromUV(UINT left, UINT top, UINT width, UINT height,
 void DisplayBox(char *name, Box box) {
 	log_debug("[DBG] %s (%0.3f, %0.3f)-(%0.3f, %0.3f)", name,
 		box.x0, box.y0, box.x1, box.y1);
+}
+
+/*
+ * The effects drawn on the first transparent layer (engine glows, explosions, hit effects, smoke,
+ * trails) are shadeless and blended in post, so they mustn't write the positions, normals or
+ * materials. Their shaders output zeros there, but XWA's blend state applies to every render
+ * target (IndependentBlendEnable is FALSE), so those zeros were blended in by the effect's alpha,
+ * erasing what's under it: e.g. a pulsing engine glow erased its engines' emitter texels (the
+ * clouds' emitters, the GI) by a different amount every frame. Those render targets stay unbound.
+ */
+inline ID3D11RenderTargetView* GBufferRTV(DeviceResources* resources, ID3D11RenderTargetView* rtv)
+{
+	return (resources->_overrideRTV == TRANSP_LYR_1 && !g_bInTechRoom && !g_bMapMode) ? nullptr : rtv;
 }
 
 /*
@@ -5645,12 +5679,12 @@ HRESULT Direct3DDevice::Execute(
 
 							resources->_renderTargetViewBloomMask.Get(),
 							//g_bIsPlayerObject || g_bDisableDualSSAO ? resources->_renderTargetViewDepthBuf.Get() : resources->_renderTargetViewDepthBuf2.Get(),
-							g_bAOEnabled ? resources->_renderTargetViewDepthBuf.Get() : NULL, // Don't use dual depth anymore
+							GBufferRTV(resources, g_bAOEnabled ? resources->_renderTargetViewDepthBuf.Get() : NULL), // Don't use dual depth anymore
 							// The normals hook should not be allowed to write normals for light textures
-							bIsLightTexture ? NULL : resources->_renderTargetViewNormBuf.Get(),
+							bIsLightTexture ? NULL : GBufferRTV(resources, resources->_renderTargetViewNormBuf.Get()),
 							// Blast Marks are confused with glass because they are not shadeless; but they have transparency
-							bIsBlastMark ? NULL : resources->_renderTargetViewSSAOMask.Get(),
-							bIsBlastMark ? NULL : resources->_renderTargetViewSSMask.Get(),
+							bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSAOMask.Get()),
+							bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSMask.Get()),
 						};
 						context->OMSetRenderTargets(6, rtvs, resources->_depthStencilViewL.Get());
 					}
@@ -5771,12 +5805,12 @@ HRESULT Direct3DDevice::Execute(
 							ID3D11RenderTargetView *rtvs[6] = {
 								SelectOffscreenBuffer(), //resources->_renderTargetView.Get(),
 								resources->_renderTargetViewBloomMask.Get(),
-								resources->_renderTargetViewDepthBuf.Get(), // Don't use dual SSAO anymore
+								GBufferRTV(resources, resources->_renderTargetViewDepthBuf.Get()), // Don't use dual SSAO anymore
 								// The normals hook should not be allowed to write normals for light textures
-								bIsLightTexture ? NULL : resources->_renderTargetViewNormBuf.Get(),
+								bIsLightTexture ? NULL : GBufferRTV(resources, resources->_renderTargetViewNormBuf.Get()),
 								// Blast Marks are confused with glass because they are not shadeless; but they have transparency
-								bIsBlastMark ? NULL : resources->_renderTargetViewSSAOMask.Get(),
-								bIsBlastMark ? NULL : resources->_renderTargetViewSSMask.Get(),
+								bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSAOMask.Get()),
+								bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSMask.Get()),
 							};
 							context->OMSetRenderTargets(6, rtvs, resources->_depthStencilViewL.Get());
 						}
@@ -5793,12 +5827,12 @@ HRESULT Direct3DDevice::Execute(
 								SelectOffscreenBuffer(), //resources->_renderTargetView.Get(),
 								resources->_renderTargetViewBloomMask.Get(),
 								//g_bIsPlayerObject || g_bDisableDualSSAO ? resources->_renderTargetViewDepthBuf.Get() : resources->_renderTargetViewDepthBuf2.Get(),
-								resources->_renderTargetViewDepthBuf.Get(),
+								GBufferRTV(resources, resources->_renderTargetViewDepthBuf.Get()),
 								// The normals hook should not be allowed to write normals for light textures
-								bIsLightTexture ? NULL : resources->_renderTargetViewNormBuf.Get(),
+								bIsLightTexture ? NULL : GBufferRTV(resources, resources->_renderTargetViewNormBuf.Get()),
 								// Blast Marks are confused with glass because they are not shadeless; but they have transparency
-								bIsBlastMark ? NULL : resources->_renderTargetViewSSAOMask.Get(),
-								bIsBlastMark ? NULL : resources->_renderTargetViewSSMask.Get(),
+								bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSAOMask.Get()),
+								bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSMask.Get()),
 							};
 							context->OMSetRenderTargets(6, rtvs, resources->_depthStencilViewL.Get());
 						}
@@ -5850,12 +5884,12 @@ HRESULT Direct3DDevice::Execute(
 							ID3D11RenderTargetView *rtvs[6] = {
 								SelectOffscreenBuffer(),
 								resources->_renderTargetViewBloomMask.Get(),
-								resources->_renderTargetViewDepthBuf.Get(),
+								GBufferRTV(resources, resources->_renderTargetViewDepthBuf.Get()),
 								// The normals hook should not be allowed to write normals for light textures
-								bIsLightTexture ? NULL : resources->_renderTargetViewNormBuf.Get(),
+								bIsLightTexture ? NULL : GBufferRTV(resources, resources->_renderTargetViewNormBuf.Get()),
 								// Blast Marks are confused with glass because they are not shadeless; but they have transparency
-								bIsBlastMark ? NULL : resources->_renderTargetViewSSAOMask.Get(),
-								bIsBlastMark ? NULL : resources->_renderTargetViewSSMask.Get(),
+								bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSAOMask.Get()),
+								bIsBlastMark ? NULL : GBufferRTV(resources, resources->_renderTargetViewSSMask.Get()),
 							};
 							context->OMSetRenderTargets(6, rtvs, resources->_depthStencilViewL.Get());
 						}

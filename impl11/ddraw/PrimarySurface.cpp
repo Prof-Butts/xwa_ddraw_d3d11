@@ -32,6 +32,7 @@
 #include "LBVH.h"
 #include "GPUTimer.h"
 #include "GIMotion.h"
+#include "Clouds.h"
 #include <algorithm>
 #include <DirectXPackedVector.h>
 
@@ -2560,8 +2561,23 @@ static bool MergeDynamicLights(VectorColor& a, const VectorColor& b)
 	a.col.x += b.col.x * bScale;
 	a.col.y += b.col.y * bScale;
 	a.col.z += b.col.z * bScale;
+	// Their clouds-only strength (light_cloud_strength), weighted by their brightness
+	a.cloudStrength += (b.cloudStrength - a.cloudStrength) * w;
 	return true;
 }
+
+// All the dynamic lights that SetLights() kept this frame, nearest first, for the light clusters
+// (BuildLightClusters()). The first MAX_CB_POINT_LIGHTS also go to g_ShadingSys_PSBuffer.
+static DynamicLightGPU g_DynamicLights[MAX_DYNAMIC_LIGHTS];
+static int g_iNumDynamicLights = 0;
+// The nearest MAX_MARCH_CONES cone lights (their indices in g_DynamicLights, extra[1] = 1): with
+// the clouds' light volume, the march evaluates them per step and the volume skips them
+static uint32_t g_MarchCones[MAX_MARCH_CONES];
+static int g_iNumMarchCones = 0;
+
+// The clouds-only strength (light_cloud_strength) of each light in g_ShadingSys_PSBuffer.LightPoint*
+// (SetLights() fills it, RenderClouds() reads it)
+static float g_fDynamicLightCloudStrength[MAX_CB_POINT_LIGHTS] = {};
 
 void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 	Vector4 light;
@@ -2998,8 +3014,8 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 		const bool bLightRanges = bPBRShadingV2 || g_bLegacyLaserLightRange;
 		const float rangeIntensity = bPBRShadingV2 ? g_fPBRLaserLightIntensity : g_fLaserLightIntensity;
 		const float rangeExposure = bPBRShadingV2 ? g_fPBRExposure : g_fExposure;
-		VectorColor lights[MAX_CB_POINT_LIGHTS];
-		float rangeSqr[MAX_CB_POINT_LIGHTS];
+		static VectorColor lights[MAX_DYNAMIC_LIGHTS];
+		static float rangeSqr[MAX_DYNAMIC_LIGHTS];
 		int num_lasers = 0;
 		for (i = 0; i < g_LaserList._size; i++) {
 			const VectorColor& light = g_LaserList._elems[i];
@@ -3018,6 +3034,34 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 		// The ranges, after merging; 0: no limit
 		for (i = 0; i < num_lasers; i++)
 			rangeSqr[i] = bLightRanges ? GetDynamicLightRangeSqr(lights[i], rangeIntensity, rangeExposure) : 0.0f;
+		// All of them, nearest first, for the light clusters (LightClustersDefs.h)
+		g_iNumDynamicLights = num_lasers;
+		g_iNumMarchCones = 0;
+		for (i = 0; i < num_lasers; i++) {
+			DynamicLightGPU& d = g_DynamicLights[i];
+			d.posFalloff[0] = lights[i].P.x;
+			d.posFalloff[1] = lights[i].P.y;
+			d.posFalloff[2] = -lights[i].P.z;
+			d.posFalloff[3] = lights[i].falloff;
+			d.colorRangeSqr[0] = lights[i].col.x;
+			d.colorRangeSqr[1] = lights[i].col.y;
+			d.colorRangeSqr[2] = lights[i].col.z;
+			d.colorRangeSqr[3] = rangeSqr[i];
+			d.dirConeCos[0] = lights[i].dir.x;
+			d.dirConeCos[1] = lights[i].dir.y;
+			d.dirConeCos[2] = lights[i].dir.z;
+			d.dirConeCos[3] = lights[i].angle;
+			d.extra[0] = lights[i].cloudStrength;
+			d.extra[1] = d.extra[2] = d.extra[3] = 0.0f;
+			// extra[1] = 1: a cone that the clouds' march evaluates per step (the volume skips it)
+			if (lights[i].angle != 0.0f && g_iNumMarchCones < MAX_MARCH_CONES)
+			{
+				g_MarchCones[g_iNumMarchCones++] = (uint32_t)i;
+				d.extra[1] = 1.0f;
+			}
+		}
+		// The shading system's constant buffer: the first (the nearest) MAX_CB_POINT_LIGHTS
+		num_lasers = min(num_lasers, MAX_CB_POINT_LIGHTS);
 		g_ShadingSys_PSBuffer.num_lasers = num_lasers;
 		for (i = 0; i < num_lasers; i++) {
 			// Set the lights from the lasers
@@ -3037,10 +3081,16 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 			g_ShadingSys_PSBuffer.LightPointDirection[i].y = lights[i].dir.y;
 			g_ShadingSys_PSBuffer.LightPointDirection[i].z = lights[i].dir.z;
 			g_ShadingSys_PSBuffer.LightPointDirection[i].w = lights[i].angle;
+
+			g_fDynamicLightCloudStrength[i] = lights[i].cloudStrength;
 		}
 	}
 	else
+	{
 		g_ShadingSys_PSBuffer.num_lasers = 0;
+		g_iNumDynamicLights = 0;
+		g_iNumMarchCones = 0;
+	}
 	
 	if (g_bDumpSSAOBuffers) 
 	{
@@ -4001,14 +4051,14 @@ static const GIMotionCandidates& GetGIMotionCandidates()
 	{
 		s_lastLog = now;
 		const GIMotionCandidates& c = s_candidates;
-		log_debug("[DBG] [PROF] [GI] Temporal: bounce %s (weight %0.2f), emitters %s (weight %0.2f); attached %s (%s, sphere at %0.2f, %0.2f, %0.2f m, radius %0.2f m); "
+		/*log_debug("[DBG] [PROF] [GI] Temporal: bounce %s (weight %0.2f), emitters %s (weight %0.2f); attached %s (%s, sphere at %0.2f, %0.2f, %0.2f m, radius %0.2f m); "
 			"world %s (%d static objects, %d agree, chosen at %0.0f m)",
 			g_bPBRGITemporal ? "on" : "off", g_fPBRGITemporalWeight,
 			g_bPBRGIEmitterTemporal ? "on" : "off", g_fPBRGIEmitterTemporalWeight,
 			c.attachedValid ? "valid" : "none",
 			g_GIMotionCur.attachedIsCockpit ? "cockpit" : "exterior",
 			c.sphere[0], c.sphere[1], c.sphere[2], c.sphere[3],
-			c.worldValid ? "valid" : "none", c.staticObjects, c.agreeing, c.worldDistance);
+			c.worldValid ? "valid" : "none", c.staticObjects, c.agreeing, c.worldDistance);*/
 		for (int i = 0; i < c.numDisagreements; i++)
 		{
 			const GIMotionCandidates::Disagreement& d = c.disagreements[i];
@@ -4668,6 +4718,9 @@ static void RenderSoftShadowFilter(DeviceResources* resources)
 	context->OMSetBlendState(prevBlendState.Get(), prevBlendFactor, prevSampleMask);
 }
 
+static void PrepareClusteredLights(DeviceResources* resources, bool bPBRShadingV2);
+static void UnbindClusteredLights(DeviceResources* resources);
+
 void PrimarySurface::DeferredPass()
 {
 	this->_deviceResources->BeginAnnotatedEvent(L"DeferredLightingPass");
@@ -4738,6 +4791,9 @@ void PrimarySurface::DeferredPass()
 
 	// Set the lights and the Shading System Constant Buffer
 	SetLights(_deviceResources, 0.0f);
+	// The new PBR shading reads the dynamic lights from the light clusters (pbr_clustered_lights):
+	// the bounce light pass and the lighting pass below
+	PrepareClusteredLights(resources, IsPBRShadingV2Active());
 
 	// GTAO for the new PBR shading. It sets its own render targets, shaders and constant
 	// buffers; everything this pass needs is set again below.
@@ -4995,6 +5051,7 @@ void PrimarySurface::DeferredPass()
 		DirectX::SaveDDSTextureToFile(context, resources->_offscreenBuffer, L"C:\\Temp\\_offscreenBufferAfterDeferredPass.dds");
 	}
 
+	UnbindClusteredLights(resources);
 	this->_deviceResources->EndAnnotatedEvent();
 }
 
@@ -8173,6 +8230,36 @@ inline void PrimarySurface::AddSpeedPoint(const Matrix4 &ViewMatrix, D3DTLVERTEX
 
 }
 
+/*
+ * The speed effect's matrices: Heading takes XWA's world axes to the craft's (X right, Y up,
+ * Z forward), and View takes the craft's axes to the camera's, in the cockpit, the gunner
+ * turret and the external view, flat or VR. View * Heading is the camera's orientation in the
+ * world. The fog's test grid uses them too (RenderFogGridTest()).
+ */
+static void GetSpeedEffectMatrices(Matrix4* View, Matrix4* Heading)
+{
+	Vector4 Rs, Us, Fs;
+	*Heading = GetCurrentHeadingMatrix(Rs, Us, Fs, false);
+	if (g_bEnableVR) {
+		// Apply the headtracking transform to the ViewMatrix
+		Matrix4 ViewMatrix = g_VSMatrixCB.fullViewMat;
+		ViewMatrix.invert();
+		if (PlayerDataTable[*g_playerIndex].gunnerTurretActive) {
+			Matrix4 GunnerMatrix;
+			Matrix4 S = Matrix4().scale(1, 1, -1);
+			GetGunnerTurretViewMatrixSpeedEffect(&GunnerMatrix);
+			ViewMatrix = S * ViewMatrix * S * GunnerMatrix;
+		}
+		else {
+			Matrix4 S = Matrix4().scale(-1, -1, 1);
+			ViewMatrix = S * ViewMatrix * S;
+		}
+		*View = ViewMatrix;
+	}
+	else
+		GetCockpitViewMatrixSpeedEffect(View, false);
+}
+
 void PrimarySurface::RenderSpeedEffect()
 {
 	this->_deviceResources->BeginAnnotatedEvent(L"RenderSpeedEffect");
@@ -8200,25 +8287,8 @@ void PrimarySurface::RenderSpeedEffect()
 		PlayerDataTable[*g_playerIndex].viewMode2);
 	*/
 
-	Vector4 Rs, Us, Fs;
-	Matrix4 ViewMatrix, HeadingMatrix = GetCurrentHeadingMatrix(Rs, Us, Fs, false);
-	if (g_bEnableVR) {
-		// Apply the headtracking transform to the ViewMatrix
-		ViewMatrix = g_VSMatrixCB.fullViewMat;
-		ViewMatrix.invert();
-		if (PlayerDataTable[*g_playerIndex].gunnerTurretActive) {
-			Matrix4 GunnerMatrix;
-			Matrix4 S = Matrix4().scale(1, 1, -1);
-			GetGunnerTurretViewMatrixSpeedEffect(&GunnerMatrix);
-			ViewMatrix = S * ViewMatrix * S * GunnerMatrix;
-		}
-		else {
-			Matrix4 S = Matrix4().scale(-1, -1, 1);
-			ViewMatrix = S * ViewMatrix * S;
-		}
-	}
-	else
-		GetCockpitViewMatrixSpeedEffect(&ViewMatrix, false);
+	Matrix4 ViewMatrix, HeadingMatrix;
+	GetSpeedEffectMatrices(&ViewMatrix, &HeadingMatrix);
 
 	GetScreenLimitsInUVCoords(&x0, &y0, &x1, &y1);
 	g_ShadertoyBuffer.x0 = x0;
@@ -8433,6 +8503,1167 @@ void PrimarySurface::RenderSpeedEffect()
 	RestoreContext();
 
 	this->_deviceResources->EndAnnotatedEvent();
+}
+
+/*
+ * The view ray's fields of a world-space pass's constant buffer (WorldRayCommon.h): the
+ * scene's projection, captured with the first 3D draw of the frame (GIMotion.h), and the
+ * camera's orientation in the world from the speed effect's matrices. False if there's no
+ * projection yet this frame.
+ */
+template<class CB> static bool FillWorldRayCB(CB& cb, DeviceResources* resources)
+{
+	// The projection is captured with the frame's first 3D draw. A frame can have none (the
+	// cockpit hidden and nothing else in view), so the last valid one is kept: only the projection
+	// itself is used here (projEye, XWA's projection values and the viewport), and it only changes
+	// with the FOV or the resolution.
+	static GIProjection s_lastProj = {};
+	if (g_GIMotionCur.proj.valid)
+		s_lastProj = g_GIMotionCur.proj;
+	const GIProjection& p = s_lastProj;
+	if (!p.valid)
+		return false;
+	Matrix4 View, Heading;
+	GetSpeedEffectMatrices(&View, &Heading);
+	// World -> camera, inverted: the camera's axes in the world (the rotation part)
+	Matrix4 W = View * Heading;
+	W.invert();
+	const float* w = W.get();
+	for (int r = 0; r < 3; r++)
+	{
+		// Matrix4 is column-major: element (r, c) is w[c * 4 + r]
+		cb.viewToWorld[r][0] = w[0 * 4 + r];
+		cb.viewToWorld[r][1] = w[1 * 4 + r];
+		cb.viewToWorld[r][2] = w[2 * 4 + r];
+		cb.viewToWorld[r][3] = 0.0f;
+	}
+	for (int eye = 0; eye < 2; eye++)
+	{
+		Matrix4 inv = p.projEye[eye];
+		inv.invert();
+		memcpy(cb.invProjEye[eye], inv.get(), 16 * sizeof(float));
+	}
+	cb.proj[0] = p.projectionValue1;
+	cb.proj[1] = p.projectionDeltaX;
+	cb.proj[2] = p.projectionDeltaY;
+	cb.proj[3] = 0.0f;
+	for (int k = 0; k < 4; k++)
+	{
+		cb.viewportScale[k] = p.viewportScale[k];
+		cb.viewport[k] = p.viewport[k];
+	}
+	cb.fullSize[0] = (float)resources->_backbufferWidth;
+	cb.fullSize[1] = (float)resources->_backbufferHeight;
+	cb.vrMode = g_bUseSteamVR ? 1.0f : 0.0f;
+	return true;
+}
+
+/*
+ * Draws a full-screen world-space pass (its constant buffer must already be bound), with the
+ * positions in t0, the given SRVs in t1..., and the given sampler in s0. By default it draws into
+ * the offscreen buffer: srcBlend/destBlend apply to the colors, and the alpha channel is left
+ * alone. With a target (rtv, its size, and optionally a second one of the same size, rtv2), it
+ * writes all the channels there without blending (srcBlend/destBlend are ignored).
+ * resolvePositions = false reuses the positions that a previous pass resolved this frame. The
+ * caller saves and restores the context.
+ */
+static void DrawWorldRayPass(DeviceResources* resources, ID3D11PixelShader* ps, D3D11_BLEND srcBlend,
+	D3D11_BLEND destBlend, ID3D11ShaderResourceView* const* extraSRVs, int numExtraSRVs, ID3D11SamplerState* sampler,
+	ID3D11RenderTargetView* rtv = nullptr, UINT rtvWidth = 0, UINT rtvHeight = 0, bool resolvePositions = true,
+	ID3D11RenderTargetView* rtv2 = nullptr)
+{
+	auto& context = resources->_d3dDeviceContext;
+
+	// The positions
+	if (resolvePositions)
+	{
+		context->ResolveSubresource(resources->_depthBufAsInput, 0, resources->_depthBuf, 0, AO_DEPTH_BUFFER_FORMAT);
+		if (g_bUseSteamVR)
+			context->ResolveSubresource(resources->_depthBufAsInput, D3D11CalcSubresource(0, 1, 1),
+				resources->_depthBuf, D3D11CalcSubresource(0, 1, 1), AO_DEPTH_BUFFER_FORMAT);
+	}
+
+	UINT stride = sizeof(MainVertex), offset = 0;
+	resources->InitVertexBuffer(resources->_postProcessVertBuffer.GetAddressOf(), &stride, &offset);
+	resources->InitTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	resources->InitInputLayout(resources->_mainInputLayout);
+	resources->InitVSConstantBuffer2D(resources->_mainShadersConstantBuffer.GetAddressOf(),
+		0.0f, 1.0f, 1.0f, 1.0f, 0.0f); // Do not use 3D projection matrices
+	resources->InitVertexShader(g_bUseSteamVR ? resources->_mainVertexShaderVR : resources->_mainVertexShader);
+	resources->InitPixelShader(ps);
+
+	D3D11_DEPTH_STENCIL_DESC depthDesc{};
+	ComPtr<ID3D11DepthStencilState> depthState;
+	depthDesc.DepthEnable = FALSE;
+	depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+	depthDesc.DepthFunc = D3D11_COMPARISON_ALWAYS;
+	depthDesc.StencilEnable = FALSE;
+	resources->InitDepthStencilState(depthState, &depthDesc);
+
+	D3D11_BLEND_DESC blendDesc{};
+	if (rtv == nullptr)
+	{
+		blendDesc.RenderTarget[0].BlendEnable = TRUE;
+		blendDesc.RenderTarget[0].SrcBlend = srcBlend;
+		blendDesc.RenderTarget[0].DestBlend = destBlend;
+		blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+		blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+		blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+		blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+		blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED |
+			D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+	}
+	else
+	{
+		blendDesc.RenderTarget[0].BlendEnable = FALSE;
+		blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+		blendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;
+		blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+		blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+		blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+		blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+		blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+	}
+	resources->InitBlendState(nullptr, &blendDesc);
+
+	D3D11_VIEWPORT viewport{};
+	viewport.Width = (float)(rtv != nullptr ? rtvWidth : resources->_backbufferWidth);
+	viewport.Height = (float)(rtv != nullptr ? rtvHeight : resources->_backbufferHeight);
+	viewport.MinDepth = D3D11_MIN_DEPTH;
+	viewport.MaxDepth = D3D11_MAX_DEPTH;
+	resources->InitViewport(&viewport);
+
+	ID3D11RenderTargetView* rtvs[2] = { rtv != nullptr ? rtv : resources->_renderTargetView.Get(), rtv2 };
+	context->OMSetRenderTargets(rtv != nullptr && rtv2 != nullptr ? 2 : 1, rtvs, NULL);
+	ID3D11ShaderResourceView* srvs[8] = { resources->_depthBufSRV.Get(), NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+	for (int i = 0; i < numExtraSRVs && i < 7; i++)
+		srvs[1 + i] = extraSRVs[i];
+	const int numSRVs = 1 + min(numExtraSRVs, 7);
+	context->PSSetShaderResources(0, numSRVs, srvs);
+	if (sampler != nullptr)
+		context->PSSetSamplers(0, 1, &sampler);
+	if (g_bUseSteamVR)
+		context->DrawInstanced(6, 2, 0, 0);
+	else
+		context->Draw(6, 0);
+	ID3D11ShaderResourceView* nullSRVs[8] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+	context->PSSetShaderResources(0, numSRVs, nullSRVs);
+}
+
+/*
+ * TEMPORARY (fog, step 2): a world-anchored grid (FogGridCommon.h), lines every 100 m colored
+ * by direction (X red, Y green, Z blue), added to the offscreen buffer. It checks that the
+ * camera's world position (Camera.Position*) and orientation (GetSpeedEffectMatrices()) are
+ * right in every view: the lines must stay put when the camera turns and stream past when the
+ * craft moves. Toggled with Ctrl+Alt+B (developer mode). Flat and SteamVR only.
+ */
+void PrimarySurface::RenderFogGridTest()
+{
+	auto& resources = this->_deviceResources;
+	ID3D11PixelShader* ps = g_bUseSteamVR ? resources->_fogGridPS_VR.Get() : resources->_fogGridPS.Get();
+	if (ps == nullptr || (g_bEnableVR && !g_bUseSteamVR))
+		return;
+	FogGridCBuffer cb = {};
+	if (!FillWorldRayCB(cb, resources))
+		return;
+
+	resources->BeginAnnotatedEvent(L"RenderFogGridTest");
+	SaveContext();
+
+	// 100 m is 4096 XWA units, so the camera's offset in its grid cell is exact
+	constexpr int GRID_UNITS = 4096;
+	const PlayerCamera& cam = PlayerDataTable[*g_playerIndex].Camera;
+	const int pos[3] = { cam.PositionX, cam.PositionY, cam.PositionZ };
+	for (int i = 0; i < 3; i++)
+	{
+		int m = pos[i] % GRID_UNITS;
+		if (m < 0) m += GRID_UNITS;
+		cb.camOfs[i] = m * OPT_TO_METERS;
+	}
+	cb.gridSpacing = GRID_UNITS * OPT_TO_METERS;
+	cb.lineWidth = 0.0015f;
+	cb.maxDist = 1000.0f;
+	resources->InitPSConstantBufferFogGrid(&cb);
+
+	if (g_bShowPlayerPosDiag && (g_iPresentCounter % 60) == 0)
+	{
+		// Fs: the craft's forward axis in the world. It should match the direction of Obj d in [POS].
+		Vector4 Rs, Us, Fs;
+		GetCurrentHeadingMatrix(Rs, Us, Fs, false);
+		log_debug("[DBG] [PROF] [GRID] camOfs: %0.2f, %0.2f, %0.2f m, Fs: %0.3f, %0.3f, %0.3f, "
+			"cam fwd (world): %0.3f, %0.3f, %0.3f, cam up (world): %0.3f, %0.3f, %0.3f, bFullTransform: %0.0f",
+			cb.camOfs[0], cb.camOfs[1], cb.camOfs[2], Fs.x, Fs.y, Fs.z,
+			cb.viewToWorld[0][2], cb.viewToWorld[1][2], cb.viewToWorld[2][2],
+			cb.viewToWorld[0][1], cb.viewToWorld[1][1], cb.viewToWorld[2][1], g_GIMotionCur.proj.bFullTransform);
+	}
+
+	// Added to the colors
+	DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_ONE, nullptr, 0, nullptr);
+
+	RestoreContext();
+	resources->EndAnnotatedEvent();
+}
+
+/*
+ * The clouds' low-resolution buffers, at 1 / Downsample of the screen's size (rounded up), arrays
+ * of two in SteamVR: the march's result (premultiplied color, alpha = coverage), its depths (m:
+ * the cloud's, and where it stopped), and the temporal filter's history. The depths and the
+ * history are ping-pong: the temporal filter reads the previous frame's. Created on first use
+ * and again when the size changes.
+ */
+struct CloudsLowResTarget
+{
+	ComPtr<ID3D11Texture2D> tex;
+	ComPtr<ID3D11RenderTargetView> rtv;
+	ComPtr<ID3D11ShaderResourceView> srv;
+};
+
+static struct CloudsLowResBuffers
+{
+	CloudsLowResTarget color, depth[2], history[2];
+	UINT width = 0, height = 0;
+	bool vr = false;
+	bool failed = false;
+	int generation = 0; // Changes when the buffers are recreated: the history starts over
+} s_cloudsLowRes;
+
+static bool CreateCloudsLowResTarget(DeviceResources* resources, UINT width, UINT height, DXGI_FORMAT format,
+	CloudsLowResTarget& t)
+{
+	const UINT slices = g_bUseSteamVR ? 2 : 1;
+	D3D11_TEXTURE2D_DESC desc = {};
+	desc.Width = width;
+	desc.Height = height;
+	desc.MipLevels = 1;
+	desc.ArraySize = slices;
+	desc.Format = format;
+	desc.SampleDesc.Count = 1;
+	desc.Usage = D3D11_USAGE_DEFAULT;
+	desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+	auto& device = resources->_d3dDevice;
+	if (FAILED(device->CreateTexture2D(&desc, nullptr, t.tex.GetAddressOf())))
+		return false;
+	D3D11_RENDER_TARGET_VIEW_DESC rtvDesc = {};
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+	rtvDesc.Format = srvDesc.Format = format;
+	if (g_bUseSteamVR)
+	{
+		rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+		rtvDesc.Texture2DArray.ArraySize = slices;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+		srvDesc.Texture2DArray.MipLevels = 1;
+		srvDesc.Texture2DArray.ArraySize = slices;
+	}
+	else
+	{
+		rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		srvDesc.Texture2D.MipLevels = 1;
+	}
+	return SUCCEEDED(device->CreateRenderTargetView(t.tex.Get(), &rtvDesc, t.rtv.GetAddressOf())) &&
+		SUCCEEDED(device->CreateShaderResourceView(t.tex.Get(), &srvDesc, t.srv.GetAddressOf()));
+}
+
+static void ReleaseCloudsLowResTarget(CloudsLowResTarget& t)
+{
+	t.tex.Release();
+	t.rtv.Release();
+	t.srv.Release();
+}
+
+// The cloud emitters' buffers (CloudsEmittersCommon.h): the tiles' light, and the lights the
+// march reads (t4). Both are structured buffers of 32-byte elements (CloudEmitterTile,
+// CloudEmitterLight in CloudsEmitterDefs.h).
+constexpr UINT CLOUD_EMITTER_TILES = 16 * 9; // EMITTER_TILES_X * EMITTER_TILES_Y
+constexpr UINT CLOUD_EMITTER_LIGHTS = 16;    // CLOUD_EMITTER_LIGHTS
+static struct CloudsEmitterBuffers
+{
+	ComPtr<ID3D11Buffer> tiles, lights;
+	ComPtr<ID3D11UnorderedAccessView> tilesUAV, lightsUAV;
+	ComPtr<ID3D11ShaderResourceView> tilesSRV, lightsSRV;
+	bool failed = false;
+} s_cloudsEmitters;
+
+static bool CreateCloudsStructuredBuffer(ID3D11Device* device, UINT count, UINT stride, ComPtr<ID3D11Buffer>& buf,
+	ComPtr<ID3D11UnorderedAccessView>& uav, ComPtr<ID3D11ShaderResourceView>& srv)
+{
+	D3D11_BUFFER_DESC desc = {};
+	desc.ByteWidth = count * stride;
+	desc.Usage = D3D11_USAGE_DEFAULT;
+	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+	desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+	desc.StructureByteStride = stride;
+	if (FAILED(device->CreateBuffer(&desc, nullptr, buf.GetAddressOf())))
+		return false;
+	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
+	uavDesc.Format = DXGI_FORMAT_UNKNOWN;
+	uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+	uavDesc.Buffer.NumElements = count;
+	if (FAILED(device->CreateUnorderedAccessView(buf.Get(), &uavDesc, uav.GetAddressOf())))
+		return false;
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+	srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+	srvDesc.Buffer.NumElements = count;
+	return SUCCEEDED(device->CreateShaderResourceView(buf.Get(), &srvDesc, srv.GetAddressOf()));
+}
+
+static void ReleaseCloudsEmitterBuffers()
+{
+	CloudsEmitterBuffers& e = s_cloudsEmitters;
+	e.tilesSRV.Release(); e.tilesUAV.Release(); e.tiles.Release();
+	e.lightsSRV.Release(); e.lightsUAV.Release(); e.lights.Release();
+	e.failed = false;
+}
+
+// The cloud emitters' two compute passes (CloudsEmittersCommon.h): the tiles' light, then the
+// brightest tiles as lights. Needs the clouds' constant buffer (b13) and the shading system's
+// (b4) already filled, and the positions resolved. Returns the lights for the march's t4, or
+// null if they couldn't be made.
+static ID3D11ShaderResourceView* RenderCloudsEmitters(DeviceResources* resources)
+{
+	CloudsEmitterBuffers& e = s_cloudsEmitters;
+	ID3D11ComputeShader* tilesCS = g_bUseSteamVR ? resources->_cloudsEmitterTilesCS_VR.Get() : resources->_cloudsEmitterTilesCS.Get();
+	ID3D11ComputeShader* selectCS = resources->_cloudsEmitterSelectCS.Get();
+	if (tilesCS == nullptr || selectCS == nullptr || e.failed)
+		return nullptr;
+	if (e.lightsSRV == nullptr)
+	{
+		auto& device = resources->_d3dDevice;
+		if (!CreateCloudsStructuredBuffer(device, CLOUD_EMITTER_TILES, 32, e.tiles, e.tilesUAV, e.tilesSRV) ||
+			!CreateCloudsStructuredBuffer(device, CLOUD_EMITTER_LIGHTS, 32, e.lights, e.lightsUAV, e.lightsSRV))
+		{
+			log_debug("[DBG] [PROF] [CLOUDS] Could not create the emitters' buffers");
+			ReleaseCloudsEmitterBuffers();
+			e.failed = true;
+			return nullptr;
+		}
+	}
+
+	auto& context = resources->_d3dDeviceContext;
+	resources->BeginAnnotatedEvent(L"CloudsEmitters");
+	// t0: the positions, t1: the color buffer (the scene's colors before the lighting: the
+	// lighting pass renders into the offscreen buffer, and its resolve isn't updated before the
+	// clouds), t2: the shading system's mask, t3: the material mask
+	ID3D11ShaderResourceView* srvs[4] = { resources->_depthBufSRV.Get(), resources->_offscreenAsInputShaderResourceView.Get(),
+		resources->_ssMaskSRV.Get(), resources->_ssaoMaskSRV.Get() };
+	ID3D11ShaderResourceView* nullSRVs[4] = { nullptr, nullptr, nullptr, nullptr };
+	ID3D11UnorderedAccessView* nullUAV = nullptr;
+	context->CSSetConstantBuffers(4, 1, resources->_shadingSysBuffer.GetAddressOf());
+	context->CSSetConstantBuffers(13, 1, resources->_cloudsConstantBuffer.GetAddressOf());
+	context->CSSetShaderResources(0, 4, srvs);
+	context->CSSetUnorderedAccessViews(0, 1, e.tilesUAV.GetAddressOf(), nullptr);
+	context->CSSetShader(tilesCS, nullptr, 0);
+	context->Dispatch(16, 9, 1); // EMITTER_TILES_X, EMITTER_TILES_Y
+	context->CSSetShaderResources(0, 4, nullSRVs);
+	context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
+	// The selection
+	context->CSSetShaderResources(0, 1, e.tilesSRV.GetAddressOf());
+	context->CSSetUnorderedAccessViews(0, 1, e.lightsUAV.GetAddressOf(), nullptr);
+	context->CSSetShader(selectCS, nullptr, 0);
+	context->Dispatch(1, 1, 1);
+	context->CSSetShaderResources(0, 1, nullSRVs);
+	context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
+	context->CSSetShader(nullptr, nullptr, 0);
+	resources->EndAnnotatedEvent();
+	return e.lightsSRV.Get();
+}
+
+static void ReleaseCloudsFroxels();
+static void ReleaseCloudsEmitterTree();
+
+void ReleaseCloudsResources()
+{
+	CloudsLowResBuffers& b = s_cloudsLowRes;
+	ReleaseCloudsEmitterBuffers();
+	ReleaseCloudsFroxels();
+	ReleaseCloudsEmitterTree();
+	if (b.color.tex != nullptr)
+		log_debug("[DBG] [PROF] [CLOUDS] No clouds in this mission: released the %ux%u%s march buffers and the noise",
+			b.width, b.height, b.vr ? " x 2" : "");
+	ReleaseCloudsLowResTarget(b.color);
+	ReleaseCloudsLowResTarget(b.depth[0]);
+	ReleaseCloudsLowResTarget(b.depth[1]);
+	ReleaseCloudsLowResTarget(b.history[0]);
+	ReleaseCloudsLowResTarget(b.history[1]);
+	// The next mission with clouds creates them again (a new generation: the temporal filter's
+	// history starts over)
+	b.width = b.height = 0;
+	b.failed = false;
+	ReleaseCloudsNoise();
+}
+
+static bool GetCloudsLowResBuffers(DeviceResources* resources, UINT width, UINT height)
+{
+	CloudsLowResBuffers& b = s_cloudsLowRes;
+	const bool sameSize = b.width == width && b.height == height && b.vr == g_bUseSteamVR;
+	if (sameSize && b.color.tex != nullptr)
+		return true;
+	if (sameSize && b.failed)
+		return false;
+	ReleaseCloudsLowResTarget(b.color);
+	ReleaseCloudsLowResTarget(b.depth[0]);
+	ReleaseCloudsLowResTarget(b.depth[1]);
+	ReleaseCloudsLowResTarget(b.history[0]);
+	ReleaseCloudsLowResTarget(b.history[1]);
+	b.width = width;
+	b.height = height;
+	b.vr = g_bUseSteamVR;
+	b.generation++;
+	b.failed = !(CreateCloudsLowResTarget(resources, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, b.color) &&
+		CreateCloudsLowResTarget(resources, width, height, DXGI_FORMAT_R32G32_FLOAT, b.depth[0]) &&
+		CreateCloudsLowResTarget(resources, width, height, DXGI_FORMAT_R32G32_FLOAT, b.depth[1]) &&
+		CreateCloudsLowResTarget(resources, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, b.history[0]) &&
+		CreateCloudsLowResTarget(resources, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, b.history[1]));
+	if (b.failed)
+	{
+		log_debug("[DBG] [PROF] [CLOUDS] Could not create the %ux%u low-resolution buffers", width, height);
+		ReleaseCloudsLowResTarget(b.color);
+		ReleaseCloudsLowResTarget(b.depth[0]);
+		ReleaseCloudsLowResTarget(b.depth[1]);
+		ReleaseCloudsLowResTarget(b.history[0]);
+		ReleaseCloudsLowResTarget(b.history[1]);
+		return false;
+	}
+	log_debug("[DBG] [PROF] [CLOUDS] March buffer: %ux%u%s (screen %ux%u)", width, height, g_bUseSteamVR ? " x 2" : "",
+		resources->_backbufferWidth, resources->_backbufferHeight);
+	return true;
+}
+
+/*
+ * The temporal filter's memory of the previous frame: its camera (position, axes, projection),
+ * the clouds' drift, and which history buffer holds its result
+ */
+static struct CloudsTemporalState
+{
+	bool valid = false;
+	int frame = -1000;
+	int region = -1;
+	int generation = -1;
+	int camPos[3] = {};
+	double drift[3] = {};
+	float viewToWorld[3][4] = {};
+	float projEye[2][16] = {};
+	float proj[4] = {}, viewportScale[4] = {}, viewport[4] = {};
+	int history = 0; // The buffer that holds the last result
+} s_cloudsTemporal;
+
+/*
+ * The temporal filter's fields of the clouds' constant buffer: the per-frame offset, and the
+ * reprojection from this frame's camera to the previous frame's. The history is used only if it
+ * holds the previous frame, of the same region and buffers, and the camera didn't jump.
+ */
+static void FillCloudsTemporalCB(CloudsCBuffer& cb, int region, const int camPos[3])
+{
+	CloudsTemporalState& s = s_cloudsTemporal;
+	// The golden ratio's fraction: the offsets cover 0..1 evenly over the frames
+	cb.frameJitter = cb.historyWeight > 0.0f ? (float)fmod(g_iPresentCounter * 0.6180339887498949, 1.0) : 0.0f;
+
+	double drift[3];
+	GetCloudsDrift(drift);
+	// The camera's motion (m), minus the drift: a cloud seen now was drift - s.drift behind
+	double move[3];
+	double moveLen2 = 0.0;
+	for (int i = 0; i < 3; i++)
+	{
+		move[i] = (camPos[i] - s.camPos[i]) / 40.96 - (drift[i] - s.drift[i]);
+		moveLen2 += move[i] * move[i];
+	}
+	const bool valid = s.valid && s.frame == g_iPresentCounter - 1 && s.region == region &&
+		s.generation == s_cloudsLowRes.generation && moveLen2 < 500.0 * 500.0;
+	cb.historyValid = valid ? 1.0f : 0.0f;
+
+	// This frame's camera axes -> the previous frame's: R_prev^T * R_cur, and the motion in the
+	// previous axes. viewToWorld[r][c] is row r, column c of R (camera axes -> world).
+	for (int r = 0; r < 3; r++)
+	{
+		for (int c = 0; c < 3; c++)
+		{
+			float sum = 0.0f;
+			for (int k = 0; k < 3; k++)
+				sum += s.viewToWorld[k][r] * cb.viewToWorld[k][c];
+			cb.reprojView[r][c] = sum;
+		}
+		double t = 0.0;
+		for (int k = 0; k < 3; k++)
+			t += s.viewToWorld[k][r] * move[k];
+		cb.reprojView[r][3] = (float)t;
+	}
+	memcpy(cb.prevProjEye, s.projEye, sizeof(cb.prevProjEye));
+	memcpy(cb.prevProj, s.proj, sizeof(cb.prevProj));
+	memcpy(cb.prevViewportScale, s.viewportScale, sizeof(cb.prevViewportScale));
+	memcpy(cb.prevViewport, s.viewport, sizeof(cb.prevViewport));
+
+	// This frame becomes the previous one
+	s.valid = true;
+	s.frame = g_iPresentCounter;
+	s.region = region;
+	s.generation = s_cloudsLowRes.generation;
+	for (int i = 0; i < 3; i++)
+	{
+		s.camPos[i] = camPos[i];
+		s.drift[i] = drift[i];
+	}
+	memcpy(s.viewToWorld, cb.viewToWorld, sizeof(s.viewToWorld));
+	for (int eye = 0; eye < 2; eye++)
+	{
+		Matrix4 projEye(cb.invProjEye[eye]);
+		projEye.invert();
+		memcpy(s.projEye[eye], projEye.get(), 16 * sizeof(float));
+	}
+	memcpy(s.proj, cb.proj, sizeof(s.proj));
+	memcpy(s.viewportScale, cb.viewportScale, sizeof(s.viewportScale));
+	memcpy(s.viewport, cb.viewport, sizeof(s.viewport));
+	// Without the filter, the history isn't written: it can't be used when the filter comes back
+	if (cb.historyWeight <= 0.0f)
+		s.valid = false;
+}
+
+/*
+ * Volumetric clouds (CloudsCommon.h, Clouds.cpp), for the regions whose mission .ini enables
+ * them ([Clouds]). Two passes: the march, at 1 / Downsample of the resolution (Clouds.hlsl), and
+ * the upscale (CloudsUpsample.hlsl), which blends it over the offscreen buffer as premultiplied
+ * alpha, guided by the depth so that the ships' edges stay sharp. Flat and SteamVR.
+ */
+// ---- The dynamic lights' clusters (LightClustersDefs.h) ----
+// Every dynamic light that SetLights() kept (up to MAX_DYNAMIC_LIGHTS) goes to a GPU buffer, and
+// LightClustersBuild.hlsl lists, for each cluster of the view (tiles x slices along the view
+// ray, per eye in VR), the lights whose range reaches it.
+constexpr UINT LIGHT_CLUSTERS_X = 32, LIGHT_CLUSTERS_Y = 18, LIGHT_CLUSTERS_Z = 32; // LightClustersDefs.h
+constexpr UINT LIGHT_CLUSTER_STRIDE = 33; // CLUSTER_STRIDE: the count, then MAX_LIGHTS_PER_CLUSTER indices
+static struct LightClusterBuffers
+{
+	// Typed buffers, not structured ones: the lighting shaders (shader model 4.1) read them too
+	ComPtr<ID3D11Buffer> lights; // DynamicLightGPU (4 float4 each), rewritten every frame
+	ComPtr<ID3D11ShaderResourceView> lightsSRV;
+	ComPtr<ID3D11Buffer> clusters; // The clusters' light lists (R32_UINT), room for both eyes
+	ComPtr<ID3D11UnorderedAccessView> clustersUAV;
+	ComPtr<ID3D11ShaderResourceView> clustersSRV;
+	int builtFrame = -1; // g_iPresentCounter when they were last built: once per frame is enough
+	bool failed = false;
+} s_lightClusters;
+
+static bool CreateLightClusterBuffers(DeviceResources* resources)
+{
+	LightClusterBuffers& b = s_lightClusters;
+	auto& device = resources->_d3dDevice;
+	// The lights: float4s, DYNAMIC_LIGHT_FLOAT4S per light
+	D3D11_BUFFER_DESC desc = {};
+	desc.ByteWidth = MAX_DYNAMIC_LIGHTS * sizeof(DynamicLightGPU);
+	desc.Usage = D3D11_USAGE_DYNAMIC;
+	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+	srvDesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+	srvDesc.Buffer.NumElements = MAX_DYNAMIC_LIGHTS * (sizeof(DynamicLightGPU) / 16);
+	if (FAILED(device->CreateBuffer(&desc, nullptr, b.lights.GetAddressOf())) ||
+		FAILED(device->CreateShaderResourceView(b.lights.Get(), &srvDesc, b.lightsSRV.GetAddressOf())))
+		return false;
+	// The clusters: uints
+	const UINT clusterUints = LIGHT_CLUSTERS_X * LIGHT_CLUSTERS_Y * LIGHT_CLUSTERS_Z * 2 * LIGHT_CLUSTER_STRIDE;
+	D3D11_BUFFER_DESC cdesc = {};
+	cdesc.ByteWidth = clusterUints * 4;
+	cdesc.Usage = D3D11_USAGE_DEFAULT;
+	cdesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
+	uavDesc.Format = DXGI_FORMAT_R32_UINT;
+	uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+	uavDesc.Buffer.NumElements = clusterUints;
+	D3D11_SHADER_RESOURCE_VIEW_DESC csrvDesc = {};
+	csrvDesc.Format = DXGI_FORMAT_R32_UINT;
+	csrvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+	csrvDesc.Buffer.NumElements = clusterUints;
+	return SUCCEEDED(device->CreateBuffer(&cdesc, nullptr, b.clusters.GetAddressOf())) &&
+		SUCCEEDED(device->CreateUnorderedAccessView(b.clusters.Get(), &uavDesc, b.clustersUAV.GetAddressOf())) &&
+		SUCCEEDED(device->CreateShaderResourceView(b.clusters.Get(), &csrvDesc, b.clustersSRV.GetAddressOf()));
+}
+
+// Uploads this frame's dynamic lights and builds the clusters. cb gets the view ray's fields and
+// the light count, and stays in _lightClustersConstantBuffer for the passes that read the
+// clusters. False if they couldn't be built.
+static bool BuildLightClusters(DeviceResources* resources, LightClustersCBuffer& cb)
+{
+	LightClusterBuffers& b = s_lightClusters;
+	if (resources->_lightClustersBuildCS == nullptr || b.failed)
+		return false;
+	if (b.clustersSRV == nullptr && !CreateLightClusterBuffers(resources))
+	{
+		log_debug("[DBG] [PROF] [LIGHTS] Could not create the light clusters' buffers");
+		b = LightClusterBuffers();
+		b.failed = true;
+		return false;
+	}
+	cb = {};
+	if (!FillWorldRayCB(cb, resources))
+		return false;
+	const int numLights = min(g_iNumDynamicLights, MAX_DYNAMIC_LIGHTS);
+	cb.numDynamicLights = (float)numLights;
+	// Already built this frame (the lighting pass builds them first, the clouds reuse them)
+	if (b.builtFrame == g_iPresentCounter)
+	{
+		resources->_d3dDeviceContext->UpdateSubresource(resources->_lightClustersConstantBuffer.Get(), 0, nullptr, &cb, 0, 0);
+		return true;
+	}
+	b.builtFrame = g_iPresentCounter;
+
+	auto& context = resources->_d3dDeviceContext;
+	D3D11_MAPPED_SUBRESOURCE map;
+	if (FAILED(context->Map(b.lights.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map)))
+		return false;
+	memcpy(map.pData, g_DynamicLights, numLights * sizeof(DynamicLightGPU));
+	context->Unmap(b.lights.Get(), 0);
+	context->UpdateSubresource(resources->_lightClustersConstantBuffer.Get(), 0, nullptr, &cb, 0, 0);
+
+	resources->BeginAnnotatedEvent(L"LightClusters");
+	ID3D11UnorderedAccessView* nullUAV = nullptr;
+	ID3D11ShaderResourceView* nullSRV = nullptr;
+	context->CSSetConstantBuffers(13, 1, resources->_lightClustersConstantBuffer.GetAddressOf());
+	context->CSSetShaderResources(0, 1, b.lightsSRV.GetAddressOf());
+	context->CSSetUnorderedAccessViews(0, 1, b.clustersUAV.GetAddressOf(), nullptr);
+	context->CSSetShader(resources->_lightClustersBuildCS.Get(), nullptr, 0);
+	// A thread group is a row of clusters; z: the slices, times the eyes
+	context->Dispatch(1, LIGHT_CLUSTERS_Y, LIGHT_CLUSTERS_Z * (g_bUseSteamVR ? 2 : 1));
+	context->CSSetShaderResources(0, 1, &nullSRV);
+	context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
+	context->CSSetShader(nullptr, nullptr, 0);
+	resources->EndAnnotatedEvent();
+	return true;
+}
+
+// The new PBR shading with pbr_clustered_lights: builds the light clusters for this frame and
+// binds them to the lighting pass (t26: the lights, t27: the clusters), with the clusters' scene
+// in the shading system's constant buffer (clustered_lights = 1). Call it after SetLights().
+// Otherwise (or if they can't be built) the lighting reads the 16 lights in the constant buffer.
+static void PrepareClusteredLights(DeviceResources* resources, bool bPBRShadingV2)
+{
+	g_ShadingSys_PSBuffer.clustered_lights = 0.0f;
+	LightClustersCBuffer lcb;
+	if (bPBRShadingV2 && g_bPBRClusteredLights && BuildLightClusters(resources, lcb))
+	{
+		const bool vr = lcb.vrMode > 0.5f;
+		g_ShadingSys_PSBuffer.cluster_scene_rect[0] = vr ? 0.0f : lcb.viewport[0];
+		g_ShadingSys_PSBuffer.cluster_scene_rect[1] = vr ? 0.0f : lcb.viewport[1];
+		g_ShadingSys_PSBuffer.cluster_scene_rect[2] = vr ? lcb.fullSize[0] : lcb.viewport[2];
+		g_ShadingSys_PSBuffer.cluster_scene_rect[3] = vr ? lcb.fullSize[1] : lcb.viewport[3];
+		g_ShadingSys_PSBuffer.clustered_lights = 1.0f;
+		ID3D11ShaderResourceView* srvs[2] = { s_lightClusters.lightsSRV.Get(), s_lightClusters.clustersSRV.Get() };
+		resources->_d3dDeviceContext->PSSetShaderResources(26, 2, srvs);
+	}
+	resources->InitPSConstantShadingSystem(resources->_shadingSysBuffer.GetAddressOf(), &g_ShadingSys_PSBuffer);
+}
+
+// Unbinds the clusters from the lighting pass (the cluster pass writes them again)
+static void UnbindClusteredLights(DeviceResources* resources)
+{
+	ID3D11ShaderResourceView* nullSRVs[2] = { nullptr, nullptr };
+	resources->_d3dDeviceContext->PSSetShaderResources(26, 2, nullSRVs);
+}
+
+// ---- The cloud emitters' hierarchy (Emitters with LightVolume = 1, CloudsEmitterTreeDefs.h) ----
+constexpr UINT EMITTER_TREE_BLOCK_PX = 8; // EMITTER_TREE_BLOCK
+constexpr UINT EMITTER_TREE_BASE_GROUP_TEXELS = 4; // BASE_GROUP_TEXELS (CloudsEmitterTreeBaseCommon.h): base texels per group, along each axis
+constexpr int EMITTER_TREE_MAX_LEVELS = 16;
+static struct CloudsEmitterTree
+{
+	// Four RGBA32F textures with all their mips (the sums tree0, tree1 and the bounding boxes
+	// treeMin, treeMax): per level, a UAV to write it and an SRV to read it for the next one, and
+	// the SRVs of the whole chain for the light volume
+	static constexpr int NUM_TEX = 4;
+	ComPtr<ID3D11Texture2D> tex[NUM_TEX];
+	ComPtr<ID3D11UnorderedAccessView> uav[NUM_TEX][EMITTER_TREE_MAX_LEVELS];
+	ComPtr<ID3D11ShaderResourceView> levelSRV[NUM_TEX][EMITTER_TREE_MAX_LEVELS];
+	ComPtr<ID3D11ShaderResourceView> srv[NUM_TEX];
+	UINT width = 0, height = 0; // The base level (powers of two)
+	int levels = 0;
+	bool failed = false;
+} s_cloudsEmitterTree;
+
+static void ReleaseCloudsEmitterTree()
+{
+	CloudsEmitterTree& t = s_cloudsEmitterTree;
+	for (int k = 0; k < CloudsEmitterTree::NUM_TEX; k++)
+	{
+		for (int l = 0; l < EMITTER_TREE_MAX_LEVELS; l++)
+		{
+			t.uav[k][l].Release();
+			t.levelSRV[k][l].Release();
+		}
+		t.srv[k].Release();
+		t.tex[k].Release();
+	}
+	t.width = t.height = 0;
+	t.levels = 0;
+	t.failed = false;
+}
+
+static UINT NextPowerOfTwo(UINT v)
+{
+	UINT p = 8; // At least one thread group
+	while (p < v)
+		p <<= 1;
+	return p;
+}
+
+// Builds the emitters' hierarchy for this frame (its base level from the scene's emitter texels,
+// then each level from the previous one) and returns its four textures' SRVs for the light volume's
+// t5 to t8, with its top level in cb.emitterTreeTop. The clouds' constant buffer must already be
+// filled (InitPSConstantBufferClouds()), and the positions resolved. False if it couldn't be built.
+static bool RenderCloudsEmitterTree(DeviceResources* resources, CloudsCBuffer& cb, ID3D11ShaderResourceView* srvs[4])
+{
+	CloudsEmitterTree& t = s_cloudsEmitterTree;
+	ID3D11ComputeShader* baseCS = g_bUseSteamVR ? resources->_cloudsEmitterTreeBaseCS_VR.Get() : resources->_cloudsEmitterTreeBaseCS.Get();
+	ID3D11ComputeShader* reduceCS = resources->_cloudsEmitterTreeReduceCS.Get();
+	if (baseCS == nullptr || reduceCS == nullptr || t.failed)
+		return false;
+	// The base level covers the scene (the viewport in flat mode, the eye's buffer in VR)
+	const float sceneW = cb.vrMode > 0.5f ? cb.fullSize[0] : cb.viewport[2];
+	const float sceneH = cb.vrMode > 0.5f ? cb.fullSize[1] : cb.viewport[3];
+	const UINT width = NextPowerOfTwo((UINT)ceilf(sceneW / EMITTER_TREE_BLOCK_PX));
+	const UINT height = NextPowerOfTwo((UINT)ceilf(sceneH / EMITTER_TREE_BLOCK_PX));
+	if (t.srv[0] == nullptr || t.width != width || t.height != height)
+	{
+		ReleaseCloudsEmitterTree();
+		int levels = 1;
+		while ((max(width, height) >> (levels - 1)) > 1)
+			levels++;
+		auto& device = resources->_d3dDevice;
+		D3D11_TEXTURE2D_DESC desc = {};
+		desc.Width = width;
+		desc.Height = height;
+		desc.MipLevels = levels;
+		desc.ArraySize = 1;
+		desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+		desc.SampleDesc.Count = 1;
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+		bool ok = levels <= EMITTER_TREE_MAX_LEVELS;
+		for (int k = 0; k < CloudsEmitterTree::NUM_TEX && ok; k++)
+		{
+			ok = SUCCEEDED(device->CreateTexture2D(&desc, nullptr, t.tex[k].GetAddressOf())) &&
+				SUCCEEDED(device->CreateShaderResourceView(t.tex[k].Get(), nullptr, t.srv[k].GetAddressOf()));
+			for (int l = 0; l < levels && ok; l++)
+			{
+				D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
+				uavDesc.Format = desc.Format;
+				uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+				uavDesc.Texture2D.MipSlice = l;
+				D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+				srvDesc.Format = desc.Format;
+				srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+				srvDesc.Texture2D.MostDetailedMip = l;
+				srvDesc.Texture2D.MipLevels = 1;
+				ok = SUCCEEDED(device->CreateUnorderedAccessView(t.tex[k].Get(), &uavDesc, t.uav[k][l].GetAddressOf())) &&
+					SUCCEEDED(device->CreateShaderResourceView(t.tex[k].Get(), &srvDesc, t.levelSRV[k][l].GetAddressOf()));
+			}
+		}
+		if (!ok)
+		{
+			log_debug("[DBG] [PROF] [CLOUDS] Could not create the emitters' hierarchy (%ux%u)", width, height);
+			ReleaseCloudsEmitterTree();
+			t.failed = true;
+			return false;
+		}
+		t.width = width;
+		t.height = height;
+		t.levels = levels;
+		log_debug("[DBG] [PROF] [CLOUDS] Emitters' hierarchy: %ux%u, %d levels", width, height, levels);
+	}
+
+	auto& context = resources->_d3dDeviceContext;
+	ID3D11ShaderResourceView* nullSRVs[4] = { nullptr, nullptr, nullptr, nullptr };
+	ID3D11UnorderedAccessView* nullUAVs[4] = { nullptr, nullptr, nullptr, nullptr };
+	resources->BeginAnnotatedEvent(L"CloudsEmitterTree");
+	// The base level, from the scene: t0 the positions, t1 the color buffer (the scene's colors
+	// before the lighting), t2 the shading system's mask, t3 the material mask
+	context->CSSetConstantBuffers(4, 1, resources->_shadingSysBuffer.GetAddressOf());
+	context->CSSetConstantBuffers(13, 1, resources->_cloudsConstantBuffer.GetAddressOf());
+	ID3D11ShaderResourceView* baseSRVs[4] = { resources->_depthBufSRV.Get(), resources->_offscreenAsInputShaderResourceView.Get(),
+		resources->_ssMaskSRV.Get(), resources->_ssaoMaskSRV.Get() };
+	ID3D11UnorderedAccessView* uavs[4] = { t.uav[0][0].Get(), t.uav[1][0].Get(), t.uav[2][0].Get(), t.uav[3][0].Get() };
+	context->CSSetShaderResources(0, 4, baseSRVs);
+	context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+	context->CSSetShader(baseCS, nullptr, 0);
+	// EMITTER_TREE_BASE_GROUP_TEXELS x EMITTER_TREE_BASE_GROUP_TEXELS base texels per group
+	context->Dispatch(t.width / EMITTER_TREE_BASE_GROUP_TEXELS, t.height / EMITTER_TREE_BASE_GROUP_TEXELS, 1);
+	context->CSSetShaderResources(0, 4, nullSRVs);
+	context->CSSetUnorderedAccessViews(0, 4, nullUAVs, nullptr);
+	// Each level from the previous one
+	context->CSSetShader(reduceCS, nullptr, 0);
+	for (int l = 1; l < t.levels; l++)
+	{
+		const UINT w = max(t.width >> l, 1u), h = max(t.height >> l, 1u);
+		ID3D11ShaderResourceView* childSRVs[4];
+		ID3D11UnorderedAccessView* levelUAVs[4];
+		for (int k = 0; k < 4; k++)
+		{
+			childSRVs[k] = t.levelSRV[k][l - 1].Get();
+			levelUAVs[k] = t.uav[k][l].Get();
+		}
+		context->CSSetShaderResources(0, 4, childSRVs);
+		context->CSSetUnorderedAccessViews(0, 4, levelUAVs, nullptr);
+		context->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+		context->CSSetShaderResources(0, 4, nullSRVs);
+		context->CSSetUnorderedAccessViews(0, 4, nullUAVs, nullptr);
+	}
+	context->CSSetShader(nullptr, nullptr, 0);
+	resources->EndAnnotatedEvent();
+	cb.emitterTreeTop = (float)(t.levels - 1);
+	cb.emitterTreeOn = 1.0f;
+	for (int k = 0; k < CloudsEmitterTree::NUM_TEX; k++)
+		srvs[k] = t.srv[k].Get();
+	return true;
+}
+
+// ---- The clouds' light volume (LightVolume = 1, CloudsFroxelDefs.h) ----
+constexpr UINT CLOUD_FROXELS_X = 128, CLOUD_FROXELS_Y = 72, CLOUD_FROXELS_Z = 64; // CloudsFroxelDefs.h
+static struct CloudsFroxelBuffers
+{
+	ComPtr<ID3D11Texture3D> tex; // RGBA16F, FROXELS_Z slices per eye: up to each column's farthest surface
+	ComPtr<ID3D11UnorderedAccessView> uav;
+	ComPtr<ID3D11ShaderResourceView> srv;
+	ComPtr<ID3D11Texture3D> nearTex; // The same, up to each column's nearest surface
+	ComPtr<ID3D11UnorderedAccessView> nearUAV;
+	ComPtr<ID3D11ShaderResourceView> nearSRV;
+	ComPtr<ID3D11SamplerState> sampler; // Trilinear, clamp (the march's s1)
+	// The nearest and farthest surfaces per cell column (CloudsFroxelSurfaceCommon.h): RG32F, FROXELS_X x FROXELS_Y per eye
+	ComPtr<ID3D11Texture2D> surfaceTex;
+	ComPtr<ID3D11UnorderedAccessView> surfaceUAV;
+	ComPtr<ID3D11ShaderResourceView> surfaceSRV;
+	int eyes = 0;
+	bool failed = false;
+} s_cloudsFroxels;
+
+static void ReleaseCloudsFroxels()
+{
+	CloudsFroxelBuffers& f = s_cloudsFroxels;
+	f.srv.Release(); f.uav.Release(); f.tex.Release(); f.sampler.Release();
+	f.nearSRV.Release(); f.nearUAV.Release(); f.nearTex.Release();
+	f.surfaceSRV.Release(); f.surfaceUAV.Release(); f.surfaceTex.Release();
+	f.eyes = 0;
+	f.failed = false;
+}
+
+// Builds the light clusters, then the light volume from them (CloudsFroxels.hlsl). The clouds'
+// constant buffer must already be filled (InitPSConstantBufferClouds()), and the shading
+// system's too, and the positions resolved. emittersSRV: the cloud emitters' lights, or null. Returns the volume for the
+// march's t5 (its sampler in sampler), or null if it couldn't be built; *nearSRV: the volume up to
+// the nearest surfaces, for its t6.
+static ID3D11ShaderResourceView* RenderCloudsFroxels(DeviceResources* resources, ID3D11ShaderResourceView* emittersSRV,
+	ID3D11ShaderResourceView* const* emitterTreeSRVs, ID3D11SamplerState** sampler, ID3D11ShaderResourceView** nearSRV)
+{
+	CloudsFroxelBuffers& f = s_cloudsFroxels;
+	if (resources->_cloudsFroxelsCS == nullptr || f.failed)
+		return nullptr;
+	const int eyes = g_bUseSteamVR ? 2 : 1;
+	if (f.srv == nullptr || f.eyes != eyes)
+	{
+		ReleaseCloudsFroxels();
+		auto& device = resources->_d3dDevice;
+		D3D11_TEXTURE3D_DESC desc = {};
+		desc.Width = CLOUD_FROXELS_X;
+		desc.Height = CLOUD_FROXELS_Y;
+		desc.Depth = CLOUD_FROXELS_Z * eyes;
+		desc.MipLevels = 1;
+		desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+		D3D11_SAMPLER_DESC sd = {};
+		sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+		sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+		sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+		sd.MaxLOD = D3D11_FLOAT32_MAX;
+		D3D11_TEXTURE2D_DESC sdesc = {};
+		sdesc.Width = CLOUD_FROXELS_X;
+		sdesc.Height = CLOUD_FROXELS_Y * eyes;
+		sdesc.MipLevels = 1;
+		sdesc.ArraySize = 1;
+		sdesc.Format = DXGI_FORMAT_R32G32_FLOAT;
+		sdesc.SampleDesc.Count = 1;
+		sdesc.Usage = D3D11_USAGE_DEFAULT;
+		sdesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+		if (FAILED(device->CreateTexture3D(&desc, nullptr, f.tex.GetAddressOf())) ||
+			FAILED(device->CreateUnorderedAccessView(f.tex.Get(), nullptr, f.uav.GetAddressOf())) ||
+			FAILED(device->CreateShaderResourceView(f.tex.Get(), nullptr, f.srv.GetAddressOf())) ||
+			FAILED(device->CreateTexture3D(&desc, nullptr, f.nearTex.GetAddressOf())) ||
+			FAILED(device->CreateUnorderedAccessView(f.nearTex.Get(), nullptr, f.nearUAV.GetAddressOf())) ||
+			FAILED(device->CreateShaderResourceView(f.nearTex.Get(), nullptr, f.nearSRV.GetAddressOf())) ||
+			FAILED(device->CreateSamplerState(&sd, f.sampler.GetAddressOf())) ||
+			FAILED(device->CreateTexture2D(&sdesc, nullptr, f.surfaceTex.GetAddressOf())) ||
+			FAILED(device->CreateUnorderedAccessView(f.surfaceTex.Get(), nullptr, f.surfaceUAV.GetAddressOf())) ||
+			FAILED(device->CreateShaderResourceView(f.surfaceTex.Get(), nullptr, f.surfaceSRV.GetAddressOf())))
+		{
+			log_debug("[DBG] [PROF] [CLOUDS] Could not create the light volume");
+			ReleaseCloudsFroxels();
+			f.failed = true;
+			return nullptr;
+		}
+		f.eyes = eyes;
+		log_debug("[DBG] [PROF] [CLOUDS] Light volume: %ux%ux%u%s", CLOUD_FROXELS_X, CLOUD_FROXELS_Y, CLOUD_FROXELS_Z,
+			eyes == 2 ? " x 2" : "");
+	}
+
+	// The clusters: they bind their own constant buffer to the compute shaders' b13
+	LightClustersCBuffer lcb;
+	if (!BuildLightClusters(resources, lcb))
+		return nullptr;
+
+	auto& context = resources->_d3dDeviceContext;
+	ID3D11ShaderResourceView* nullSRVs[8] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+	ID3D11UnorderedAccessView* nullUAV = nullptr;
+	context->CSSetConstantBuffers(4, 1, resources->_shadingSysBuffer.GetAddressOf());
+	context->CSSetConstantBuffers(13, 1, resources->_cloudsConstantBuffer.GetAddressOf());
+	// The nearest and farthest surfaces per cell column, from the positions (t0)
+	ID3D11ComputeShader* surfaceCS = g_bUseSteamVR ? resources->_cloudsFroxelSurfaceCS_VR.Get() : resources->_cloudsFroxelSurfaceCS.Get();
+	if (surfaceCS == nullptr)
+		return nullptr;
+	resources->BeginAnnotatedEvent(L"CloudsFroxelSurface");
+	context->CSSetShaderResources(0, 1, resources->_depthBufSRV.GetAddressOf());
+	context->CSSetUnorderedAccessViews(0, 1, f.surfaceUAV.GetAddressOf(), nullptr);
+	context->CSSetShader(surfaceCS, nullptr, 0);
+	context->Dispatch(CLOUD_FROXELS_X, CLOUD_FROXELS_Y, eyes); // A thread group per cell column
+	context->CSSetShaderResources(0, 1, nullSRVs);
+	context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
+	resources->EndAnnotatedEvent();
+	// The light volume
+	resources->BeginAnnotatedEvent(L"CloudsFroxels");
+	// t1, t2: the lights and the clusters; t3: the emitters' 16 lights; t4: the surfaces;
+	// t5 to t8: the emitters' hierarchy. u0, u1: the volumes up to the farthest and the nearest surfaces.
+	ID3D11ShaderResourceView* srvs[8] = { s_lightClusters.lightsSRV.Get(), s_lightClusters.clustersSRV.Get(), emittersSRV,
+		f.surfaceSRV.Get(), emitterTreeSRVs[0], emitterTreeSRVs[1], emitterTreeSRVs[2], emitterTreeSRVs[3] };
+	context->CSSetShaderResources(1, 8, srvs);
+	ID3D11UnorderedAccessView* uavs[2] = { f.uav.Get(), f.nearUAV.Get() };
+	context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+	context->CSSetShader(resources->_cloudsFroxelsCS.Get(), nullptr, 0);
+	context->Dispatch(CLOUD_FROXELS_X / 8, CLOUD_FROXELS_Y / 8, CLOUD_FROXELS_Z * eyes);
+	context->CSSetShaderResources(1, 8, nullSRVs);
+	ID3D11UnorderedAccessView* nullUAVs[2] = { nullptr, nullptr };
+	context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
+	context->CSSetShader(nullptr, nullptr, 0);
+	resources->EndAnnotatedEvent();
+	*sampler = f.sampler.Get();
+	*nearSRV = f.nearSRV.Get();
+	return f.srv.Get();
+}
+
+// The clouds' result this frame (the low-resolution texture the upscale reads: premultiplied
+// color, alpha = coverage), for the sun flare (RenderSunFlare()), which dims itself by the clouds
+// in front of the sun. Null when no clouds were drawn this frame.
+static ID3D11ShaderResourceView* s_cloudsFrameResult = nullptr;
+
+void PrimarySurface::RenderClouds()
+{
+	auto& resources = this->_deviceResources;
+	if (g_bEnableVR && !g_bUseSteamVR)
+		return;
+	const int region = PlayerDataTable[*g_playerIndex].currentRegion;
+	if (!UpdateClouds(region))
+		return;
+	ID3D11PixelShader* ps = g_bUseSteamVR ? resources->_cloudsPS_VR.Get() : resources->_cloudsPS.Get();
+	ID3D11PixelShader* upsamplePS = g_bUseSteamVR ? resources->_cloudsUpsamplePS_VR.Get() : resources->_cloudsUpsamplePS.Get();
+	ID3D11PixelShader* temporalPS = g_bUseSteamVR ? resources->_cloudsTemporalPS_VR.Get() : resources->_cloudsTemporalPS.Get();
+	// The march's t1, t2: the noise; t3: the blue noise
+	ID3D11ShaderResourceView* srvs[3] = { nullptr, nullptr, nullptr };
+	ID3D11SamplerState* sampler = nullptr;
+	if (ps == nullptr || upsamplePS == nullptr || temporalPS == nullptr ||
+		!GetCloudsNoise(resources->_d3dDevice, &srvs[0], &srvs[1], &srvs[2], &sampler))
+		return;
+	const UINT scale = (UINT)GetCloudsDownsample(region);
+	const UINT lowWidth = (resources->_backbufferWidth + scale - 1) / scale;
+	const UINT lowHeight = (resources->_backbufferHeight + scale - 1) / scale;
+	if (!GetCloudsLowResBuffers(resources, lowWidth, lowHeight))
+		return;
+	CloudsCBuffer cb = {};
+	if (!FillWorldRayCB(cb, resources))
+		return;
+	const PlayerCamera& cam = PlayerDataTable[*g_playerIndex].Camera;
+	const int pos[3] = { cam.PositionX, cam.PositionY, cam.PositionZ };
+
+	// XWA's global lights, exactly as they light the ships: the direction from the game (world
+	// axes), the shading system's final color (SetLights(), which moves them one slot down when
+	// the headlights take slot 0), and the lighting pass's rule (PBRAddV2Common.h): the lights
+	// that cast shadows (black level <= 0.95, the suns) at full strength, the others (backdrops:
+	// planets, nebulae...) at 25%. The shadow casters first, then the brightest: only the first
+	// one shadows the clouds, and only if it's a shadow caster.
+	CloudLight lights[MAX_XWA_LIGHTS];
+	int numLights = 0;
+	const int shift = g_bEnableHeadLights ? 1 : 0;
+	const int xwaLights = min((int)*s_XwaGlobalLightsCount, MAX_XWA_LIGHTS - shift);
+	for (int i = 0; i < xwaLights; i++)
+	{
+		Vector4 L = GetXwaLightDir(i);
+		const float len = sqrtf(L.x * L.x + L.y * L.y + L.z * L.z);
+		const float4& col = g_ShadingSys_PSBuffer.LightColor[i + shift];
+		if (len < 1e-4f || col.x + col.y + col.z <= 0.0f)
+			continue;
+		CloudLight& cl = lights[numLights++];
+		cl.shadowCaster = g_ShadowMapVSCBuffer.sm_black_levels[i] <= 0.95f;
+		const float modulation = cl.shadowCaster ? 1.0f : 0.25f;
+		cl.dir[0] = L.x / len; cl.dir[1] = L.y / len; cl.dir[2] = L.z / len;
+		cl.color[0] = modulation * col.x; cl.color[1] = modulation * col.y; cl.color[2] = modulation * col.z;
+	}
+	std::sort(lights, lights + numLights, [](const CloudLight& a, const CloudLight& b) {
+		if (a.shadowCaster != b.shadowCaster)
+			return a.shadowCaster;
+		return a.color[0] + a.color[1] + a.color[2] > b.color[0] + b.color[1] + b.color[2];
+	});
+	// The scene's ambient light, as the ships get it (pbr_ambient * pbr_ambient_color, or the
+	// active shading mode's own settings)
+	const float sceneAmbient[3] = {
+		g_ShadingSys_PSBuffer.ambient * g_ShadingSys_PSBuffer.ambient_tint[0],
+		g_ShadingSys_PSBuffer.ambient * g_ShadingSys_PSBuffer.ambient_tint[1],
+		g_ShadingSys_PSBuffer.ambient * g_ShadingSys_PSBuffer.ambient_tint[2],
+	};
+	FillCloudsCB(cb, region, pos, lights, min(numLights, 4), sceneAmbient);
+	FillCloudsTemporalCB(cb, region, pos);
+	const bool bTemporal = cb.historyWeight > 0.0f;
+	// The new PBR shading leaves the scene exposed, tonemapped and in sRGB, so the clouds' light
+	// gets the same treatment. The other modes don't tonemap: the clouds' colors are used as they are.
+	cb.tonemap = IsPBRShadingV2Active() ? 1.0f : 0.0f;
+	cb.exposure = g_ShadingSys_PSBuffer.exposure_mult;
+	// The dynamic lights' clouds-only strength (light_cloud_strength in their materials)
+	for (uint32_t i = 0; i < MAX_CB_POINT_LIGHTS; i++)
+		cb.dynamicLightCloudStrength[i] = i < g_ShadingSys_PSBuffer.num_lasers ? g_fDynamicLightCloudStrength[i] : 0.0f;
+
+	if (g_bShowPlayerPosDiag && (g_iPresentCounter % 60) == 0 && numLights > 0)
+	{
+		// TEMPORARY (Ctrl+Alt+P): the brightest light's world direction, turned into the clouds'
+		// camera axes (X right, Y up, Z forward), to compare with what lights the ships
+		float v[3];
+		for (int c = 0; c < 3; c++)
+			v[c] = cb.viewToWorld[0][c] * lights[0].dir[0] + cb.viewToWorld[1][c] * lights[0].dir[1] +
+				cb.viewToWorld[2][c] * lights[0].dir[2];
+		log_debug("[DBG] [PROF] [CLOUDS] %d lights; first: world %0.3f, %0.3f, %0.3f, camera %0.3f, %0.3f, %0.3f, "
+			"color %0.2f, %0.2f, %0.2f, shadow caster: %d; ambient %0.3f, %0.3f, %0.3f",
+			numLights, lights[0].dir[0], lights[0].dir[1], lights[0].dir[2], v[0], v[1], v[2],
+			lights[0].color[0], lights[0].color[1], lights[0].color[2], (int)lights[0].shadowCaster,
+			sceneAmbient[0], sceneAmbient[1], sceneAmbient[2]);
+		// The dynamic lights the clouds get (the lighting pass's list, after its range culling and
+		// merging): how many are cones (engine lights with light_angle), and the nearest cone
+		int cones = 0, nearest = -1;
+		const int n = (int)g_ShadingSys_PSBuffer.num_lasers;
+		for (int i = 0; i < n; i++)
+			if (g_ShadingSys_PSBuffer.LightPointDirection[i].w != 0.0f)
+			{
+				cones++;
+				if (nearest < 0 || -g_ShadingSys_PSBuffer.LightPoint[i].z < -g_ShadingSys_PSBuffer.LightPoint[nearest].z)
+					nearest = i;
+			}
+		log_debug("[DBG] [PROF] [CLOUDS] dynamic lights: %d (in g_LaserList: %d), cones: %d; nearest cone: depth %0.0f m, "
+			"falloff %0.0f, range %0.0f m",
+			n, g_LaserList._size, cones,
+			nearest >= 0 ? -g_ShadingSys_PSBuffer.LightPoint[nearest].z : 0.0f,
+			nearest >= 0 ? g_ShadingSys_PSBuffer.LightPoint[nearest].w : 0.0f,
+			nearest >= 0 ? sqrtf(g_ShadingSys_PSBuffer.LightPointColor[nearest].w) : 0.0f);
+		log_debug("[DBG] [PROF] [CLOUDS] camera altitude along FadeAxis: %0.0f m%s",
+			GetCloudsAltitude(region, pos), cb.fadeEnabled > 0.5f ? "" : " (no layers in this region)");
+	}
+
+	// In flat mode without the external HUD, the lighting passes (SSAO, SSDO, deferred) blend the
+	// reticle into the scene (reticleTex, t20), so the clouds would cover it. The shader thins the
+	// clouds where the reticle is. VR and the external HUD draw the reticle after the clouds
+	// (RenderExternalHUD()).
+	const bool bReticleInScene = !g_bEnableVR && !g_bExternalHUDEnabled && g_bAOEnabled;
+	cb.reticleInScene = bReticleInScene ? 1.0f : 0.0f;
+	// The temporal filter reads the previous result from one history buffer and writes the new
+	// one into the other. The upscale reads the new one (or the march's, without the filter).
+	const int prevHistory = s_cloudsTemporal.history;
+	const int nextHistory = 1 - prevHistory;
+	// The march writes its depths into the same index, and the filter compares them with the
+	// previous frame's (where the march stopped), to drop the history where a ship moved.
+	ID3D11ShaderResourceView* temporalSRVs[4] = { s_cloudsLowRes.color.srv.Get(), s_cloudsLowRes.depth[nextHistory].srv.Get(),
+		s_cloudsLowRes.history[prevHistory].srv.Get(), s_cloudsLowRes.depth[prevHistory].srv.Get() };
+	// The upscale's t1: the clouds; t3 (flat mode): the reticle
+	ID3D11ShaderResourceView* upsampleSRVs[3] = {
+		bTemporal ? s_cloudsLowRes.history[nextHistory].srv.Get() : s_cloudsLowRes.color.srv.Get(), nullptr,
+		bReticleInScene ? resources->_ReticleSRV.Get() : nullptr };
+
+	resources->BeginAnnotatedEvent(L"RenderClouds");
+	SaveContext();
+	cb.numDynamicLights = (float)min(g_iNumDynamicLights, MAX_DYNAMIC_LIGHTS);
+	// With the light volume, the cone lights that the march evaluates per step (RenderCloudsFroxels()
+	// resets it if there's no volume)
+	cb.numMarchCones = cb.lightVolume > 0.5f ? (float)g_iNumMarchCones : 0.0f;
+	for (int i = 0; i < g_iNumMarchCones; i++)
+		cb.marchCones[i] = g_MarchCones[i];
+	resources->InitPSConstantBufferClouds(&cb);
+	// b4: the shading system's lights. The clouds read the lasers', explosions' and light
+	// emitters' lights from it (LightPoint*, num_lasers), as the lighting pass does.
+	resources->InitPSConstantShadingSystem(resources->_shadingSysBuffer.GetAddressOf(), &g_ShadingSys_PSBuffer);
+	// The cloud emitters (Emitters) and the light volume (LightVolume) need the positions first, so
+	// they're resolved here instead of in the march's pass
+	bool bPositionsResolved = false;
+	ID3D11ShaderResourceView* marchSRVs[7] = { srvs[0], srvs[1], srvs[2], nullptr, nullptr, nullptr, nullptr };
+	if (cb.emitterLights > 0.5f || cb.lightVolume > 0.5f)
+	{
+		auto& context = resources->_d3dDeviceContext;
+		context->ResolveSubresource(resources->_depthBufAsInput, 0, resources->_depthBuf, 0, AO_DEPTH_BUFFER_FORMAT);
+		if (g_bUseSteamVR)
+			context->ResolveSubresource(resources->_depthBufAsInput, D3D11CalcSubresource(0, 1, 1),
+				resources->_depthBuf, D3D11CalcSubresource(0, 1, 1), AO_DEPTH_BUFFER_FORMAT);
+		bPositionsResolved = true;
+	}
+	// The cloud emitters: with the light volume, their hierarchy (for its t5, t6); otherwise their 16
+	// lights, for the march's t4
+	ID3D11ShaderResourceView* emitterTreeSRVs[4] = { nullptr, nullptr, nullptr, nullptr };
+	if (cb.emitterLights > 0.5f && cb.lightVolume > 0.5f && RenderCloudsEmitterTree(resources, cb, emitterTreeSRVs))
+		resources->InitPSConstantBufferClouds(&cb); // emitterTreeOn, emitterTreeTop
+	else if (cb.emitterLights > 0.5f)
+	{
+		marchSRVs[3] = RenderCloudsEmitters(resources);
+		if (marchSRVs[3] == nullptr)
+		{
+			// No emitter lights: the march mustn't read them
+			cb.emitterLights = 0.0f;
+			resources->InitPSConstantBufferClouds(&cb);
+		}
+	}
+	// The light volume (LightVolume): the dynamic lights' and the emitters' light, for the march's
+	// t5 and t6 (and their sampler, s1); t7: the dynamic lights, for the cones it evaluates per step
+	ID3D11SamplerState* froxelSampler = nullptr;
+	if (cb.lightVolume > 0.5f)
+	{
+		marchSRVs[4] = RenderCloudsFroxels(resources, cb.emitterLights > 0.5f ? marchSRVs[3] : nullptr, emitterTreeSRVs,
+			&froxelSampler, &marchSRVs[5]);
+		if (marchSRVs[4] == nullptr)
+		{
+			// Without the volume, the march evaluates the lights per step
+			cb.lightVolume = 0.0f;
+			cb.numMarchCones = 0.0f;
+			resources->InitPSConstantBufferClouds(&cb);
+		}
+		else if (cb.numMarchCones > 0.0f)
+			marchSRVs[6] = s_lightClusters.lightsSRV.Get(); // t7: the cone lights
+		else
+			resources->_d3dDeviceContext->PSSetSamplers(1, 1, &froxelSampler);
+	}
+	// The march, into the low-resolution buffers: the color and the cloud's depth
+	resources->BeginAnnotatedEvent(L"CloudsMarch");
+	DrawWorldRayPass(resources, ps, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, marchSRVs, 7, sampler,
+		s_cloudsLowRes.color.rtv.Get(), lowWidth, lowHeight, !bPositionsResolved, s_cloudsLowRes.depth[nextHistory].rtv.Get());
+	resources->EndAnnotatedEvent();
+	if (froxelSampler != nullptr)
+	{
+		ID3D11SamplerState* nullSampler = nullptr;
+		resources->_d3dDeviceContext->PSSetSamplers(1, 1, &nullSampler);
+	}
+	// The temporal filter, at the same resolution
+	if (bTemporal)
+	{
+		resources->BeginAnnotatedEvent(L"CloudsTemporal");
+		DrawWorldRayPass(resources, temporalPS, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, temporalSRVs, 4, sampler,
+			s_cloudsLowRes.history[nextHistory].rtv.Get(), lowWidth, lowHeight, false);
+		resources->EndAnnotatedEvent();
+		s_cloudsTemporal.history = nextHistory;
+	}
+	// The upscale. Premultiplied alpha: the clouds' light plus what they let through of the scene.
+	s_cloudsFrameResult = upsampleSRVs[0];
+	resources->BeginAnnotatedEvent(L"CloudsUpsample");
+	DrawWorldRayPass(resources, upsamplePS, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, upsampleSRVs,
+		bReticleInScene ? 3 : 1, sampler, nullptr, 0, 0, false);
+	resources->EndAnnotatedEvent();
+	RestoreContext();
+	resources->EndAnnotatedEvent();
 }
 
 inline D3DCOLOR PrimarySurface::EncodeNormal(Vector3 N)
@@ -9739,13 +10970,14 @@ void PrimarySurface::RenderSunFlare()
 			resources->_renderTargetViewPost.Get(), // Render to offscreenBufferPost instead of offscreenBuffer
 		};
 		context->OMSetRenderTargets(1, rtvs, NULL);
-		// Set the SRVs:
-		ID3D11ShaderResourceView *srvs[3] = {
+		// Set the SRVs. t3, flat mode: the volumetric clouds, which dim the flare (null: no clouds)
+		ID3D11ShaderResourceView *srvs[4] = {
 			resources->_offscreenAsInputShaderResourceView.Get(),
 			resources->_depthBufSRV.Get(),
-			resources->_backgroundBufferSRV.Get()
+			resources->_backgroundBufferSRV.Get(),
+			g_bEnableVR ? nullptr : s_cloudsFrameResult
 		};
-		context->PSSetShaderResources(0, 3, srvs);
+		context->PSSetShaderResources(0, 4, srvs);
 		if (g_bUseSteamVR)
 			context->DrawInstanced(6, 2, 0, 0); // if (g_bUseSteamVR)
 		else
@@ -9778,6 +11010,12 @@ void PrimarySurface::RenderSunFlare()
 		}
 	}
 	
+	{
+		// The clouds' texture is a render target again next frame
+		ID3D11ShaderResourceView* nullSRV = nullptr;
+		context->PSSetShaderResources(3, 1, &nullSRV);
+	}
+
 	if (g_bDumpSSAOBuffers) {
 		DirectX::SaveWICTextureToFile(context, resources->_offscreenBufferPost, GUID_ContainerFormatPng, L"C:\\Temp\\_sunFlare.png");
 		if (g_bUseSteamVR)
@@ -11880,6 +13118,47 @@ void DetectMissionRestart()
 	}
 }
 
+/*
+ * TEMPORARY (fog, step 1): shows the candidates for the player's global position so we
+ * can tell which one moves with the ship. Toggled with Ctrl+Alt+P (developer mode only).
+ * Raw values are XWA units (40.96 units = 1 m); "d" is the change since the last frame.
+ */
+static void DisplayPlayerPosDiag()
+{
+	if (!g_bShowPlayerPosDiag) return;
+	if (g_playerIndex == nullptr || g_playerInHangar == nullptr) return;
+
+	PlayerDataEntry *player = &(PlayerDataTable[*g_playerIndex]);
+	ObjectEntry *object = nullptr;
+	MobileObjectEntry *mobileObject = nullptr;
+	GetPlayerCraftInstanceSafe(&object, &mobileObject);
+	if (object == nullptr) return;
+
+	static int prevX = 0, prevY = 0, prevZ = 0;
+	const int dx = object->x - prevX, dy = object->y - prevY, dz = object->z - prevZ;
+	prevX = object->x; prevY = object->y; prevZ = object->z;
+	const int speed = (mobileObject != nullptr) ? mobileObject->currentSpeed : -1;
+
+	log_debug_vr("Region: %d, hangar: %d, speed: %d, objIdx: %d",
+		(int)player->currentRegion, (int)*g_playerInHangar, speed, player->objectIndex);
+	log_debug_vr("Obj: %d, %d, %d  (km: %0.3f, %0.3f, %0.3f)",
+		object->x, object->y, object->z,
+		object->x * OPT_TO_METERS * 0.001f, object->y * OPT_TO_METERS * 0.001f, object->z * OPT_TO_METERS * 0.001f);
+	log_debug_vr("Obj d: %d, %d, %d", dx, dy, dz);
+	log_debug_vr("Cam: %d, %d, %d", player->Camera.PositionX, player->Camera.PositionY, player->Camera.PositionZ);
+	log_debug_vr("pos: %d, %d, %d", player->posX, player->posY, player->posZ);
+
+	if ((g_iPresentCounter % 60) == 0)
+	{
+		log_debug("[DBG] [PROF] [POS] region: %d, hangar: %d, speed: %d, obj: %d, %d, %d, d: %d, %d, %d, "
+			"cam: %d, %d, %d, pos: %d, %d, %d",
+			(int)player->currentRegion, (int)*g_playerInHangar, speed,
+			object->x, object->y, object->z, dx, dy, dz,
+			player->Camera.PositionX, player->Camera.PositionY, player->Camera.PositionZ,
+			player->posX, player->posY, player->posZ);
+	}
+}
+
 HRESULT PrimarySurface::Flip(
 	LPDIRECTDRAWSURFACE lpDDSurfaceTargetOverride,
 	DWORD dwFlags
@@ -12033,6 +13312,7 @@ HRESULT PrimarySurface::Flip(
 				*g_rawFOVDist = (uint32_t)*g_fRawFOVDist;
 				//g_bYCenterHasBeenFixed = false; // Force the recomputation of YCenter when a mission loads
 				g_bCustomFOVApplied = false;
+				g_bCustomFOVReady = false;
 
 				// Compute the metric scale factor conversion
 				g_fOBJCurMetricScale = g_fCurInGameHeight * g_fOBJGlobalMetricMult / (SHADOW_OBJ_SCALE * 3200.0f);
@@ -12554,6 +13834,7 @@ HRESULT PrimarySurface::Flip(
 						g_EnhancedHUDData.dist, g_EnhancedHUDData.sCargo.c_str(),
 						g_EnhancedHUDData.sSubCmp.c_str());*/
 				}
+				DisplayPlayerPosDiag();
 				this->RenderText();
 			}
 
@@ -12863,6 +14144,19 @@ HRESULT PrimarySurface::Flip(
 				}
 			}
 
+			s_cloudsFrameResult = nullptr; // RenderClouds() sets it when it draws clouds
+			// The volumetric clouds, right after the scene's lighting: they belong to the 3D scene, so
+			// everything composited after this point (the sun flare, FXAA, the brackets and their text,
+			// the reticle, the speed trails and the HUD) stays on top of them.
+			// g_bCustomFOVReady, not g_bCustomFOVApplied: the latter is also cleared to re-apply the same
+			// FOV (e.g. when "." toggles the cockpit), and the clouds would vanish for that frame.
+			if (g_bCustomFOVReady && !*g_playerInHangar && !g_bMapMode &&
+				(g_HyperspacePhaseFSM == HS_INIT_ST || g_HyperspacePhaseFSM == HS_POST_HYPER_EXIT_ST) &&
+				g_iPresentCounter > PLAYERDATATABLE_MIN_SAFE_FRAME)
+			{
+				RenderClouds();
+			}
+
 			// Render the sun flare (if applicable)
 			if (g_bReshadeEnabled && g_bProceduralSuns && !g_b3DSunPresent && !g_b3DSkydomePresent &&
 				g_ShadertoyBuffer.SunFlareCount > 0 && g_ShadertoyBuffer.flare_intensity > 0.01f &&
@@ -13061,10 +14355,12 @@ HRESULT PrimarySurface::Flip(
 			}
 
 			// Apply the speed shader
-			// Adding g_bCustomFOVApplied to condition below prevents this effect from getting rendered 
+			// Adding g_bCustomFOVApplied to condition below prevents this effect from getting rendered
 			// on the first frame (sometimes it can happen and it's quite visible/ugly)
 			if (g_bCustomFOVApplied && g_bEnableSpeedShader && !*g_playerInHangar && !g_bMapMode &&
-				(!bExternalCamera || (bExternalCamera && *g_playerIndex == cameraObjIdx)) &&
+				// In external view, only when the camera is on the player's craft. Camera.CraftIndex is an
+				// object index, so it's compared with the player's objectIndex (not with *g_playerIndex)
+				(!bExternalCamera || PlayerDataTable[*g_playerIndex].objectIndex == cameraObjIdx) &&
 				(g_HyperspacePhaseFSM == HS_INIT_ST || g_HyperspacePhaseFSM == HS_POST_HYPER_EXIT_ST) &&
 				FlyByCameraTime == 0)
 			{
@@ -13099,6 +14395,14 @@ HRESULT PrimarySurface::Flip(
 						resources->_offscreenBufferAsInput, D3D11CalcSubresource(0, 1, 1),
 						resources->_offscreenBuffer, D3D11CalcSubresource(0, 1, 1), BACKBUFFER_FORMAT);*/
 				RenderSpeedEffect();
+			}
+
+			// TEMPORARY (fog, step 2): the world-anchored test grid (Ctrl+Alt+B)
+			if (g_bFogGridTest && g_bCustomFOVReady && !*g_playerInHangar && !g_bMapMode &&
+				(g_HyperspacePhaseFSM == HS_INIT_ST || g_HyperspacePhaseFSM == HS_POST_HYPER_EXIT_ST) &&
+				FlyByCameraTime == 0)
+			{
+				RenderFogGridTest();
 			}
 
 			// Render the additional geometry
@@ -13651,6 +14955,7 @@ HRESULT PrimarySurface::Flip(
 				} // switch
 
 				g_bCustomFOVApplied = true; // Becomes false in OnSizeChanged()
+				g_bCustomFOVReady = true;
 				ComputeHyperFOVParams();
 			}
 

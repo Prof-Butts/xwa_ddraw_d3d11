@@ -314,6 +314,7 @@ extern bool g_bCustomFOVApplied, g_bCustomFOVReady, g_bLastFrameWasExterior;
 extern float g_fRealHorzFOV, g_fRealVertFOV;
 
 extern SharedMem<SharedMemDataCockpitLook> g_SharedMemCockpitLook;
+extern bool g_bEnableClouds; // enable_clouds (SSAO.cfg): 0 turns off all the volumetric clouds
 extern SharedMem<SharedMemDataTgSmush> g_SharedMemTgSmush;
 extern SharedMemDataCockpitLook* g_pSharedDataCockpitLook;
 extern SharedMemDataTgSmush* g_pSharedDataTgSmush;

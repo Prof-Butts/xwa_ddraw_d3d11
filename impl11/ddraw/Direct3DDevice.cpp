@@ -667,6 +667,7 @@ float g_fExplosionLightStrength = 0.2f;
 // pbr_clustered_lights (SSAO.cfg): the new PBR shading reads the dynamic lights from the light
 // clusters (any number of them, culled per cluster) instead of the 16 nearest ones
 bool g_bPBRClusteredLights = true;
+bool g_bEnableClouds = true; // enable_clouds (SSAO.cfg): 0 turns off all the volumetric clouds, whatever the missions say
 bool g_b3DSunPresent = false;
 bool g_b3DSkydomePresent = false;
 

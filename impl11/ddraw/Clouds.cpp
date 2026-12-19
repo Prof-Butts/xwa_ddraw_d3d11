@@ -522,7 +522,8 @@ void PrepareCloudsForMission()
 		return;
 	if (!LoadSettingsIfNeeded())
 		return;
-	for (int i = 0; i < MAX_MISSION_REGIONS; i++)
+	// enable_clouds = 0 (SSAO.cfg): no clouds, whatever the mission says
+	for (int i = 0; i < MAX_MISSION_REGIONS && g_bEnableClouds; i++)
 		if (s_regions[i].enabled)
 		{
 			StartCloudsNoiseBuild();
@@ -547,7 +548,8 @@ bool UpdateClouds(int region)
 	s_lastTime = now;
 	dt = min(max(dt, 0.0), 0.25);
 
-	if (region < 0 || region >= MAX_MISSION_REGIONS || !s_regions[region].enabled)
+	// enable_clouds = 0 (SSAO.cfg): no clouds, whatever the mission says
+	if (!g_bEnableClouds || region < 0 || region >= MAX_MISSION_REGIONS || !s_regions[region].enabled)
 		return false;
 	for (int i = 0; i < 3; i++)
 		s_driftOfs[i] += s_regions[region].drift[i] * dt;

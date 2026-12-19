@@ -2579,6 +2579,9 @@ static int g_iNumMarchCones = 0;
 // (SetLights() fills it, RenderClouds() reads it)
 static float g_fDynamicLightCloudStrength[MAX_CB_POINT_LIGHTS] = {};
 
+// The cockpit's roll inertia for the VR lights (defined with GetCurrentHeadingViewMatrix())
+Matrix4 CockpitRollInertiaMatrixLightsVR();
+
 void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 	Vector4 light;
 	int i;
@@ -2715,7 +2718,8 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 			{
 				if (!bGunnerTurret)
 				{
-					light = Vinv * swapFlip * Heading * xwaLight;
+					// The cockpit's roll inertia, in the craft's frame (+Y forward here)
+					light = Vinv * swapFlip * CockpitRollInertiaMatrixLightsVR() * Heading * xwaLight;
 					/*Matrix4 T = Vinv * swapFlip * Heading;
 					const float *m = T.get();
 					log_debug("[DBG] C::A: %0.3f, %0.3f, %0.3f, B: %0.3f, %0.3f, %0.3f, C: %0.3f, %0.3f, %0.3f",
@@ -5594,26 +5598,45 @@ Matrix4 GetCurrentHeadingMatrix(Vector4 &Rs, Vector4 &Us, Vector4 &Fs, bool inve
  * Get the combined Heading + Cockpit Camera View matrix that transforms from XWA's system to
  * PixelShader (Z+) coordinates.
  */
+// The roll inertia CockpitLook applied to XWA's camera this frame (cockpit_roll_inertia_enabled),
+// in degrees around the craft's forward axis; 0 without CockpitLook
+float CockpitRollInertiaDegrees()
+{
+	if (g_pSharedDataCockpitLook == nullptr || !g_SharedMemCockpitLook.IsDataReady())
+		return 0.0f;
+	return g_pSharedDataCockpitLook->rollInertia;
+}
+
 /*
- * The roll inertia CockpitLook applied to XWA's camera this frame (cockpit_roll_inertia_enabled),
- * as a rotation in the craft's frame (+Z forward), the way the camera matrices here use it:
- * world -> camera = View * roll * Heading, where Heading takes the world into the craft's frame
- * (GetCurrentHeadingMatrix()) and View is the head's look. Identity when there's no roll, no
- * CockpitLook, or in VR (not handled yet).
+ * The roll inertia as a rotation in the craft's frame (+Z forward), the way the camera matrices
+ * here use it: world -> camera = View * roll * Heading, where Heading takes the world into the
+ * craft's frame (GetCurrentHeadingMatrix()) and View is the head's look (VR: the headset's pose).
+ * Measured against the camera XWA drew with (GetFilmCamera()) while the roll inertia swung +-6
+ * degrees: flat mode within 0.06 degrees, looking ahead and 60+ degrees away (CockpitLook rolls
+ * the camera around the craft's forward axis); VR 0.03 degrees (median).
  */
-// CockpitLook's roll, in these matrices' convention. Measured against the camera XWA drew with
-// (GetFilmCamera()) while the roll inertia swung +-6 degrees: within 0.06 degrees, looking ahead
-// and 60+ degrees away (CockpitLook rolls the camera around the craft's forward axis)
 constexpr float ROLL_INERTIA_SIGN = -1.0f;
 Matrix4 CockpitRollInertiaMatrix()
 {
 	Matrix4 R;
 	R.identity();
-	if (g_bEnableVR || g_pSharedDataCockpitLook == nullptr || !g_SharedMemCockpitLook.IsDataReady())
-		return R;
-	const float roll = g_pSharedDataCockpitLook->rollInertia;
+	const float roll = CockpitRollInertiaDegrees();
 	if (roll != 0.0f)
 		R.rotateZ(ROLL_INERTIA_SIGN * roll);
+	return R;
+}
+
+// The same roll for SetLights()'s VR path, whose craft frame (GetPlayerCraftMatrix()) has +Y
+// forward, and the rotation goes the other way. Measured against the camera XWA drew with in VR
+// while banking: 1.3 degrees (median; the path is off by a constant 1.2 degrees without the roll
+// too), the other direction 12 degrees
+Matrix4 CockpitRollInertiaMatrixLightsVR()
+{
+	Matrix4 R;
+	R.identity();
+	const float roll = CockpitRollInertiaDegrees();
+	if (roll != 0.0f)
+		R.rotateY(roll);
 	return R;
 }
 
@@ -5633,6 +5656,8 @@ Matrix4 GetCurrentHeadingViewMatrix(bool applyHeadingInGunnerTurret) {
 		}
 		else {
 			Matrix4 S = Matrix4().scale(1, 1, -1);
+			// (No roll inertia here: in VR this matrix doesn't match the camera XWA draws with even
+			// without the roll, so where the roll would go isn't known. Used by the shadow maps.)
 			ViewMatrix = S * g_VSMatrixCB.fullViewMat * S * H;
 		}
 		return ViewMatrix;
@@ -8276,7 +8301,8 @@ static void GetSpeedEffectMatrices(Matrix4* View, Matrix4* Heading)
 		}
 		else {
 			Matrix4 S = Matrix4().scale(-1, -1, 1);
-			ViewMatrix = S * ViewMatrix * S;
+			// The cockpit's roll inertia, in the craft's frame: View * roll * Heading
+			ViewMatrix = S * ViewMatrix * S * CockpitRollInertiaMatrix();
 		}
 		*View = ViewMatrix;
 	}

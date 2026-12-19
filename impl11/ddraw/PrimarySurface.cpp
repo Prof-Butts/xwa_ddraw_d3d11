@@ -5594,6 +5594,29 @@ Matrix4 GetCurrentHeadingMatrix(Vector4 &Rs, Vector4 &Us, Vector4 &Fs, bool inve
  * Get the combined Heading + Cockpit Camera View matrix that transforms from XWA's system to
  * PixelShader (Z+) coordinates.
  */
+/*
+ * The roll inertia CockpitLook applied to XWA's camera this frame (cockpit_roll_inertia_enabled),
+ * as a rotation in the craft's frame (+Z forward), the way the camera matrices here use it:
+ * world -> camera = View * roll * Heading, where Heading takes the world into the craft's frame
+ * (GetCurrentHeadingMatrix()) and View is the head's look. Identity when there's no roll, no
+ * CockpitLook, or in VR (not handled yet).
+ */
+// CockpitLook's roll, in these matrices' convention. Measured against the camera XWA drew with
+// (GetFilmCamera()) while the roll inertia swung +-6 degrees: within 0.06 degrees, looking ahead
+// and 60+ degrees away (CockpitLook rolls the camera around the craft's forward axis)
+constexpr float ROLL_INERTIA_SIGN = -1.0f;
+Matrix4 CockpitRollInertiaMatrix()
+{
+	Matrix4 R;
+	R.identity();
+	if (g_bEnableVR || g_pSharedDataCockpitLook == nullptr || !g_SharedMemCockpitLook.IsDataReady())
+		return R;
+	const float roll = g_pSharedDataCockpitLook->rollInertia;
+	if (roll != 0.0f)
+		R.rotateZ(ROLL_INERTIA_SIGN * roll);
+	return R;
+}
+
 Matrix4 GetCurrentHeadingViewMatrix(bool applyHeadingInGunnerTurret) {
 	Vector4 Rs, Us, Fs;
 	Matrix4 H = GetCurrentHeadingMatrix(Rs, Us, Fs, false, false);
@@ -5629,7 +5652,8 @@ Matrix4 GetCurrentHeadingViewMatrix(bool applyHeadingInGunnerTurret) {
 	viewMatrixPitch.identity();
 	viewMatrixYaw.rotateY(g_fViewYawSign   * viewYaw);
 	viewMatrixYaw.rotateX(g_fViewPitchSign * viewPitch);
-	return viewMatrixPitch * viewMatrixYaw * H;
+	// The cockpit's roll inertia, in the craft's frame (CockpitLook rolls XWA's camera the same way)
+	return viewMatrixPitch * viewMatrixYaw * CockpitRollInertiaMatrix() * H;
 }
 
 void GetCockpitViewMatrix(Matrix4 *result, bool invert=true) {
@@ -8257,7 +8281,11 @@ static void GetSpeedEffectMatrices(Matrix4* View, Matrix4* Heading)
 		*View = ViewMatrix;
 	}
 	else
+	{
 		GetCockpitViewMatrixSpeedEffect(View, false);
+		// The cockpit's roll inertia, in the craft's frame: View * roll * Heading
+		*View = *View * CockpitRollInertiaMatrix();
+	}
 }
 
 void PrimarySurface::RenderSpeedEffect()

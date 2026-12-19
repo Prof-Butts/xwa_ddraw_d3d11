@@ -2579,6 +2579,9 @@ static int g_iNumMarchCones = 0;
 // (SetLights() fills it, RenderClouds() reads it)
 static float g_fDynamicLightCloudStrength[MAX_CB_POINT_LIGHTS] = {};
 
+// The cockpit's roll inertia for the VR lights (defined with GetCurrentHeadingViewMatrix())
+Matrix4 CockpitRollInertiaMatrixLightsVR();
+
 void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 	Vector4 light;
 	int i;
@@ -2715,7 +2718,8 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 			{
 				if (!bGunnerTurret)
 				{
-					light = Vinv * swapFlip * Heading * xwaLight;
+					// The cockpit's roll inertia, in the craft's frame (+Y forward here)
+					light = Vinv * swapFlip * CockpitRollInertiaMatrixLightsVR() * Heading * xwaLight;
 					/*Matrix4 T = Vinv * swapFlip * Heading;
 					const float *m = T.get();
 					log_debug("[DBG] C::A: %0.3f, %0.3f, %0.3f, B: %0.3f, %0.3f, %0.3f, C: %0.3f, %0.3f, %0.3f",
@@ -5594,6 +5598,48 @@ Matrix4 GetCurrentHeadingMatrix(Vector4 &Rs, Vector4 &Us, Vector4 &Fs, bool inve
  * Get the combined Heading + Cockpit Camera View matrix that transforms from XWA's system to
  * PixelShader (Z+) coordinates.
  */
+// The roll inertia CockpitLook applied to XWA's camera this frame (cockpit_roll_inertia_enabled),
+// in degrees around the craft's forward axis; 0 without CockpitLook
+float CockpitRollInertiaDegrees()
+{
+	if (g_pSharedDataCockpitLook == nullptr || !g_SharedMemCockpitLook.IsDataReady())
+		return 0.0f;
+	return g_pSharedDataCockpitLook->rollInertia;
+}
+
+/*
+ * The roll inertia as a rotation in the craft's frame (+Z forward), the way the camera matrices
+ * here use it: world -> camera = View * roll * Heading, where Heading takes the world into the
+ * craft's frame (GetCurrentHeadingMatrix()) and View is the head's look (VR: the headset's pose).
+ * Measured against the camera XWA drew with (GetFilmCamera()) while the roll inertia swung +-6
+ * degrees: flat mode within 0.06 degrees, looking ahead and 60+ degrees away (CockpitLook rolls
+ * the camera around the craft's forward axis); VR 0.03 degrees (median).
+ */
+constexpr float ROLL_INERTIA_SIGN = -1.0f;
+Matrix4 CockpitRollInertiaMatrix()
+{
+	Matrix4 R;
+	R.identity();
+	const float roll = CockpitRollInertiaDegrees();
+	if (roll != 0.0f)
+		R.rotateZ(ROLL_INERTIA_SIGN * roll);
+	return R;
+}
+
+// The same roll for SetLights()'s VR path, whose craft frame (GetPlayerCraftMatrix()) has +Y
+// forward, and the rotation goes the other way. Measured against the camera XWA drew with in VR
+// while banking: 1.3 degrees (median; the path is off by a constant 1.2 degrees without the roll
+// too), the other direction 12 degrees
+Matrix4 CockpitRollInertiaMatrixLightsVR()
+{
+	Matrix4 R;
+	R.identity();
+	const float roll = CockpitRollInertiaDegrees();
+	if (roll != 0.0f)
+		R.rotateY(roll);
+	return R;
+}
+
 Matrix4 GetCurrentHeadingViewMatrix(bool applyHeadingInGunnerTurret) {
 	Vector4 Rs, Us, Fs;
 	Matrix4 H = GetCurrentHeadingMatrix(Rs, Us, Fs, false, false);
@@ -5610,6 +5656,8 @@ Matrix4 GetCurrentHeadingViewMatrix(bool applyHeadingInGunnerTurret) {
 		}
 		else {
 			Matrix4 S = Matrix4().scale(1, 1, -1);
+			// (No roll inertia here: in VR this matrix doesn't match the camera XWA draws with even
+			// without the roll, so where the roll would go isn't known. Used by the shadow maps.)
 			ViewMatrix = S * g_VSMatrixCB.fullViewMat * S * H;
 		}
 		return ViewMatrix;
@@ -5629,7 +5677,8 @@ Matrix4 GetCurrentHeadingViewMatrix(bool applyHeadingInGunnerTurret) {
 	viewMatrixPitch.identity();
 	viewMatrixYaw.rotateY(g_fViewYawSign   * viewYaw);
 	viewMatrixYaw.rotateX(g_fViewPitchSign * viewPitch);
-	return viewMatrixPitch * viewMatrixYaw * H;
+	// The cockpit's roll inertia, in the craft's frame (CockpitLook rolls XWA's camera the same way)
+	return viewMatrixPitch * viewMatrixYaw * CockpitRollInertiaMatrix() * H;
 }
 
 void GetCockpitViewMatrix(Matrix4 *result, bool invert=true) {
@@ -8252,12 +8301,17 @@ static void GetSpeedEffectMatrices(Matrix4* View, Matrix4* Heading)
 		}
 		else {
 			Matrix4 S = Matrix4().scale(-1, -1, 1);
-			ViewMatrix = S * ViewMatrix * S;
+			// The cockpit's roll inertia, in the craft's frame: View * roll * Heading
+			ViewMatrix = S * ViewMatrix * S * CockpitRollInertiaMatrix();
 		}
 		*View = ViewMatrix;
 	}
 	else
+	{
 		GetCockpitViewMatrixSpeedEffect(View, false);
+		// The cockpit's roll inertia, in the craft's frame: View * roll * Heading
+		*View = *View * CockpitRollInertiaMatrix();
+	}
 }
 
 void PrimarySurface::RenderSpeedEffect()
@@ -8506,6 +8560,166 @@ void PrimarySurface::RenderSpeedEffect()
 }
 
 /*
+ * The camera while a film plays back, from what XWA draws: films play the external camera back
+ * without updating PlayerDataTable's Camera (Yaw, Pitch, Position stay where they were).
+ * Each object XWA draws comes with its object -> camera transform (captured in g_GIMotionCur:
+ * rotation T, translation t, in OPT units), and the object's pose in the world is its position
+ * (XWA units, the same as OPT units) and its transformMatrix (Right, Front, Up, 1/32768). With
+ * N = [R F U] and C = S = diag(1, -1, 1):
+ *   viewToWorld = S * C * N * C * T^T * S  (row r, column c of camera -> world; the camera's
+ *                 X right, Y up, Z forward; the world: XWA's, with Y negated)
+ *   position    = objectPosition - N * C * T^T * t  (XWA units)
+ * Measured in regular flight against the yaw/pitch camera (GetSpeedEffectMatrices()) and
+ * Camera.Position: the rotation within 0.013, the position within 2 units from the player's
+ * craft. XWA's 16-bit rotations put the position off by about 0.1% of the object's distance, so
+ * it comes from the nearest object.
+ * The candidates: the player's craft (its exterior, or the cockpit; not the gunner turret, which
+ * wasn't measured) and every other object drawn with a world rotation. The rotation most of them
+ * agree with wins (an object whose first mesh is an animated part disagrees), and the position
+ * comes from the nearest of the ones that agree. False if this frame drew none.
+ */
+static bool GetFilmCamera(float viewToWorld[3][3], int position[3])
+{
+	// Once per frame: FillWorldRayCB() and the clouds' position must agree
+	static int s_frame = -1;
+	static bool s_valid = false;
+	static float s_rot[3][3];
+	static int s_pos[3];
+	if (s_frame != g_iPresentCounter)
+	{
+		s_frame = g_iPresentCounter;
+		s_valid = false;
+		const GIMotionFrame& f = g_GIMotionCur;
+		constexpr int MAX_CANDIDATES = 16;
+		struct Candidate { double rot[3][3]; double pos[3]; double dist; };
+		Candidate cand[MAX_CANDIDATES];
+		int n = 0;
+		auto add = [&](const GIMat4& T, const RotationMatrix3D& m, int px, int py, int pz) {
+			if (n >= MAX_CANDIDATES)
+				return;
+			const double N[3][3] = {
+				{ m.Right_X / 32768.0, m.Front_X / 32768.0, m.Up_X / 32768.0 },
+				{ m.Right_Y / 32768.0, m.Front_Y / 32768.0, m.Up_Y / 32768.0 },
+				{ m.Right_Z / 32768.0, m.Front_Z / 32768.0, m.Up_Z / 32768.0 },
+			};
+			const double c[3] = { 1.0, -1.0, 1.0 };
+			Candidate& k = cand[n];
+			// N * C * T^T (the camera's axes in XWA's world, in the OPT camera's axes)
+			double NCTt[3][3];
+			for (int r = 0; r < 3; r++)
+				for (int j = 0; j < 3; j++)
+				{
+					double sum = 0.0;
+					for (int i = 0; i < 3; i++)
+						sum += N[r][i] * c[i] * T.m[j][i];
+					NCTt[r][j] = sum;
+				}
+			// viewToWorld = S * C * (N * C * T^T) * S = (N * C * T^T) with both Y's negated twice:
+			// S * C = I, so it's (N * C * T^T) * S
+			for (int r = 0; r < 3; r++)
+				for (int j = 0; j < 3; j++)
+					k.rot[r][j] = NCTt[r][j] * c[j];
+			// position = objectPosition - N * C * T^T * t
+			const double t[3] = { T.m[0][3], T.m[1][3], T.m[2][3] };
+			const double p[3] = { (double)px, (double)py, (double)pz };
+			for (int r = 0; r < 3; r++)
+				k.pos[r] = p[r] - (NCTt[r][0] * t[0] + NCTt[r][1] * t[1] + NCTt[r][2] * t[2]);
+			k.dist = sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+			n++;
+		};
+		if (f.presentCounter == g_iPresentCounter)
+		{
+			// The player's craft
+			if (f.attachedValid && !PlayerDataTable[*g_playerIndex].gunnerTurretActive)
+			{
+				ObjectEntry* object = nullptr;
+				MobileObjectEntry* mobileObject = nullptr;
+				int16_t craftIndex = PlayerDataTable[*g_playerIndex].Camera.CraftIndex;
+				if (craftIndex < 0) craftIndex = 0;
+				if (GetCraftInstanceSafe(craftIndex, &object, &mobileObject) != NULL)
+					add(f.attachedT, mobileObject->transformMatrix, object->x, object->y, object->z);
+			}
+			for (const auto& it : f.objects)
+			{
+				const XwaObject* obj = (const XwaObject*)it.first;
+				if (obj->pMobileObject != 0)
+					add(it.second.T, ((const MobileObjectEntry*)obj->pMobileObject)->transformMatrix,
+						obj->PositionX, obj->PositionY, obj->PositionZ);
+			}
+		}
+		if (n > 0)
+		{
+			// The rotation most of them agree with (the first one on a tie)
+			auto agree = [&](int a, int b) {
+				double diff = 0.0;
+				for (int r = 0; r < 3; r++)
+					for (int k = 0; k < 3; k++)
+						diff = fmax(diff, fabs(cand[a].rot[r][k] - cand[b].rot[r][k]));
+				return diff < 0.01;
+			};
+			int best = 0, bestVotes = -1;
+			for (int a = 0; a < n; a++)
+			{
+				int votes = 0;
+				for (int b = 0; b < n; b++)
+					votes += agree(a, b) ? 1 : 0;
+				if (votes > bestVotes)
+				{
+					best = a;
+					bestVotes = votes;
+				}
+			}
+			// The position: the nearest of the ones that agree
+			int nearest = best;
+			for (int a = 0; a < n; a++)
+				if (agree(a, best) && cand[a].dist < cand[nearest].dist)
+					nearest = a;
+			// Orthonormal columns (Gram-Schmidt), in case a transform carries a scale
+			double col[3][3];
+			for (int k = 0; k < 3; k++)
+				for (int r = 0; r < 3; r++)
+					col[k][r] = cand[best].rot[r][k];
+			bool ok = true;
+			for (int k = 0; k < 3 && ok; k++)
+			{
+				for (int j = 0; j < k; j++)
+				{
+					const double d = col[k][0] * col[j][0] + col[k][1] * col[j][1] + col[k][2] * col[j][2];
+					for (int r = 0; r < 3; r++)
+						col[k][r] -= d * col[j][r];
+				}
+				const double len = sqrt(col[k][0] * col[k][0] + col[k][1] * col[k][1] + col[k][2] * col[k][2]);
+				ok = len > 1e-6;
+				if (ok)
+					for (int r = 0; r < 3; r++)
+						col[k][r] /= len;
+			}
+			if (ok)
+			{
+				for (int r = 0; r < 3; r++)
+				{
+					for (int k = 0; k < 3; k++)
+						s_rot[r][k] = (float)col[k][r];
+					s_pos[r] = (int)floor(cand[nearest].pos[r] + 0.5);
+				}
+				s_valid = true;
+			}
+		}
+	}
+	if (!s_valid)
+		return false;
+	memcpy(viewToWorld, s_rot, sizeof(s_rot));
+	memcpy(position, s_pos, sizeof(s_pos));
+	return true;
+}
+
+// True while a film plays back in flat mode: the clouds' camera then comes from GetFilmCamera()
+static bool UseFilmCamera()
+{
+	return !g_bEnableVR && *viewingFilmState != 0;
+}
+
+/*
  * The view ray's fields of a world-space pass's constant buffer (WorldRayCommon.h): the
  * scene's projection, captured with the first 3D draw of the frame (GIMotion.h), and the
  * camera's orientation in the world from the speed effect's matrices. False if there's no
@@ -8523,19 +8737,37 @@ template<class CB> static bool FillWorldRayCB(CB& cb, DeviceResources* resources
 	const GIProjection& p = s_lastProj;
 	if (!p.valid)
 		return false;
-	Matrix4 View, Heading;
-	GetSpeedEffectMatrices(&View, &Heading);
-	// World -> camera, inverted: the camera's axes in the world (the rotation part)
-	Matrix4 W = View * Heading;
-	W.invert();
-	const float* w = W.get();
-	for (int r = 0; r < 3; r++)
+	// The camera's axes in the world: from the speed effect's matrices, except while a film plays
+	// back in flat mode: films don't update the external camera's yaw and pitch, so the camera
+	// comes from the objects XWA drew this frame (GetFilmCamera()). VR keeps the speed
+	// effect's (the headset's pose isn't in XWA's transforms); so does a frame that drew nothing.
+	float objCam[3][3];
+	int objPos[3];
+	if (UseFilmCamera() && GetFilmCamera(objCam, objPos))
 	{
-		// Matrix4 is column-major: element (r, c) is w[c * 4 + r]
-		cb.viewToWorld[r][0] = w[0 * 4 + r];
-		cb.viewToWorld[r][1] = w[1 * 4 + r];
-		cb.viewToWorld[r][2] = w[2 * 4 + r];
-		cb.viewToWorld[r][3] = 0.0f;
+		for (int r = 0; r < 3; r++)
+		{
+			for (int c = 0; c < 3; c++)
+				cb.viewToWorld[r][c] = objCam[r][c];
+			cb.viewToWorld[r][3] = 0.0f;
+		}
+	}
+	else
+	{
+		Matrix4 View, Heading;
+		GetSpeedEffectMatrices(&View, &Heading);
+		// World -> camera, inverted: the camera's axes in the world (the rotation part)
+		Matrix4 W = View * Heading;
+		W.invert();
+		const float* w = W.get();
+		for (int r = 0; r < 3; r++)
+		{
+			// Matrix4 is column-major: element (r, c) is w[c * 4 + r]
+			cb.viewToWorld[r][0] = w[0 * 4 + r];
+			cb.viewToWorld[r][1] = w[1 * 4 + r];
+			cb.viewToWorld[r][2] = w[2 * 4 + r];
+			cb.viewToWorld[r][3] = 0.0f;
+		}
 	}
 	for (int eye = 0; eye < 2; eye++)
 	{
@@ -8673,7 +8905,11 @@ void PrimarySurface::RenderFogGridTest()
 	// 100 m is 4096 XWA units, so the camera's offset in its grid cell is exact
 	constexpr int GRID_UNITS = 4096;
 	const PlayerCamera& cam = PlayerDataTable[*g_playerIndex].Camera;
-	const int pos[3] = { cam.PositionX, cam.PositionY, cam.PositionZ };
+	int pos[3] = { cam.PositionX, cam.PositionY, cam.PositionZ };
+	// Films don't update Camera.Position: the camera's position comes from what XWA drew
+	float filmRot[3][3];
+	if (UseFilmCamera())
+		GetFilmCamera(filmRot, pos);
 	for (int i = 0; i < 3; i++)
 	{
 		int m = pos[i] % GRID_UNITS;
@@ -9477,7 +9713,11 @@ void PrimarySurface::RenderClouds()
 	if (!FillWorldRayCB(cb, resources))
 		return;
 	const PlayerCamera& cam = PlayerDataTable[*g_playerIndex].Camera;
-	const int pos[3] = { cam.PositionX, cam.PositionY, cam.PositionZ };
+	int pos[3] = { cam.PositionX, cam.PositionY, cam.PositionZ };
+	// Films don't update Camera.Position: the camera's position comes from what XWA drew
+	float filmRot[3][3];
+	if (UseFilmCamera())
+		GetFilmCamera(filmRot, pos);
 
 	// XWA's global lights, exactly as they light the ships: the direction from the game (world
 	// axes), the shading system's final color (SetLights(), which moves them one slot down when

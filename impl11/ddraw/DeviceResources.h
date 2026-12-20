@@ -549,11 +549,7 @@ public:
 	ComPtr<ID3D11PixelShader> _cloudsUpsamplePS_VR;
 	ComPtr<ID3D11PixelShader> _cloudsTemporalPS;    // The clouds' temporal filter (CloudsTemporalCommon.h)
 	ComPtr<ID3D11PixelShader> _cloudsTemporalPS_VR;
-	// The cloud emitters (CloudsEmittersCommon.h): the tiles and the selection of their lights
-	ComPtr<ID3D11ComputeShader> _cloudsEmitterTilesCS;
-	ComPtr<ID3D11ComputeShader> _cloudsEmitterTilesCS_VR;
-	ComPtr<ID3D11ComputeShader> _cloudsEmitterSelectCS;
-	// The dynamic lights' clusters (LightClustersDefs.h) and their TEMPORARY debug view
+	// The dynamic lights' clusters (LightClustersDefs.h)
 	ComPtr<ID3D11ComputeShader> _lightClustersBuildCS;
 	ComPtr<ID3D11ComputeShader> _cloudsFroxelsCS; // The clouds' light volume (CloudsFroxels.hlsl)
 	ComPtr<ID3D11ComputeShader> _cloudsFroxelSurfaceCS; // Its farthest surface per cell column

@@ -1,7 +1,7 @@
 /*
  * The cloud emitters' hierarchy (CloudsEmitterTreeDefs.h), its base level: the sums over the
  * emitter texels of each EMITTER_TREE_BLOCK x EMITTER_TREE_BLOCK block of the scene's pixels. The
- * same test and light as the tiles (CloudsEmittersCommon.h): the cockpit (closer than
+ * same test and light as the GI emitters (EmitterTexelLight()): the cockpit (closer than
  * EMITTER_MIN_DIST) is left out and the texels near the scene's edges fade out. VR: the left eye.
  * Licensed under the MIT license. See LICENSE.txt
  *

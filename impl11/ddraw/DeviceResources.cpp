@@ -123,9 +123,6 @@
 #include "../Debug/CloudsUpsampleVR.h"
 #include "../Debug/CloudsTemporal.h"
 #include "../Debug/CloudsTemporalVR.h"
-#include "../Debug/CloudsEmitterTiles.h"
-#include "../Debug/CloudsEmitterTilesVR.h"
-#include "../Debug/CloudsEmitterSelect.h"
 #include "../Debug/LightClustersBuild.h"
 #include "../Debug/CloudsFroxels.h"
 #include "../Debug/CloudsFroxelSurface.h"
@@ -255,9 +252,6 @@
 #include "../Release/CloudsUpsampleVR.h"
 #include "../Release/CloudsTemporal.h"
 #include "../Release/CloudsTemporalVR.h"
-#include "../Release/CloudsEmitterTiles.h"
-#include "../Release/CloudsEmitterTilesVR.h"
-#include "../Release/CloudsEmitterSelect.h"
 #include "../Release/LightClustersBuild.h"
 #include "../Release/CloudsFroxels.h"
 #include "../Release/CloudsFroxelSurface.h"
@@ -4781,15 +4775,6 @@ HRESULT DeviceResources::LoadMainResources()
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsTemporalVR, sizeof(g_CloudsTemporalVR), nullptr, &_cloudsTemporalPS_VR)))
 		return hr;
-	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
-		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTiles, sizeof(g_CloudsEmitterTiles), nullptr, &_cloudsEmitterTilesCS)))
-		return hr;
-	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
-		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTilesVR, sizeof(g_CloudsEmitterTilesVR), nullptr, &_cloudsEmitterTilesCS_VR)))
-		return hr;
-	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
-		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterSelect, sizeof(g_CloudsEmitterSelect), nullptr, &_cloudsEmitterSelectCS)))
-		return hr;
 	// The dynamic lights' clusters. Shader model 5.0 too.
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_LightClustersBuild, sizeof(g_LightClustersBuild), nullptr, &_lightClustersBuildCS)))
@@ -5382,15 +5367,6 @@ HRESULT DeviceResources::LoadResources()
 		return hr;
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
 		FAILED(hr = this->_d3dDevice->CreatePixelShader(g_CloudsTemporalVR, sizeof(g_CloudsTemporalVR), nullptr, &_cloudsTemporalPS_VR)))
-		return hr;
-	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
-		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTiles, sizeof(g_CloudsEmitterTiles), nullptr, &_cloudsEmitterTilesCS)))
-		return hr;
-	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
-		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterTilesVR, sizeof(g_CloudsEmitterTilesVR), nullptr, &_cloudsEmitterTilesCS_VR)))
-		return hr;
-	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&
-		FAILED(hr = this->_d3dDevice->CreateComputeShader(g_CloudsEmitterSelect, sizeof(g_CloudsEmitterSelect), nullptr, &_cloudsEmitterSelectCS)))
 		return hr;
 	// The dynamic lights' clusters. Shader model 5.0 too.
 	if (this->_d3dFeatureLevel >= D3D_FEATURE_LEVEL_11_0 &&

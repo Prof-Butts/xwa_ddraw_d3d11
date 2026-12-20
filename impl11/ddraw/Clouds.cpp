@@ -12,10 +12,11 @@
  *   Region1AmbientStrength = 1.0        ; Multiplies the scene's ambient light (pbr_ambient * pbr_ambient_color)
  *   Region1ForwardScattering = 0.5      ; 0..1: how bright the clouds get when looking toward the sun
  *   Region1DynamicLightStrength = 10.0  ; How strongly lasers, explosions and light-emitting materials light the clouds (0: off)
- *   Region1Emitters   = 0               ; 1: the illuminated texels on the screen (engine glows, windows, lights) light the clouds
+ *   Region1Emitters   = 1               ; 1: the illuminated texels on the screen (engine glows, windows, lights) light the clouds
  *   Region1EmitterStrength = 2.0        ; How strongly they do
- *   AllRegionsLightVolume = 0           ; 1: the dynamic lights and emitters light the clouds through a light volume
- *                                       ;    (any number of lights, one fetch per step); 0: per step, at most 16 (+16 emitters)
+ *   AllRegionsLightVolume = 1           ; 1: the dynamic lights and emitters light the clouds through a light volume
+ *                                       ;    (any number of lights, one fetch per step); 0: per step, at most 16, and no
+ *                                       ;    emitters. Default: the same as Emitters
  *   Region1Size       = 400             ; m: the size of the cloud shapes
  *   Region1Opacity    = 0.6             ; 0..1: how much light 100 m of full-density cloud blocks
  *   Region1MinOpacity = 0               ; 0..1: fog everywhere, even between the clouds: how much light 100 m of it blocks
@@ -63,8 +64,9 @@ namespace
 		float ambientStrength = 1.0f;
 		float forwardScattering = 0.5f;
 		float dynamicLightStrength = 10.0f;
-		bool  emitters = false;        // The cloud emitters (CloudsEmittersCommon.h)
-		bool  lightVolume = false;     // The light volume (CloudsFroxelDefs.h)
+		bool  emitters = true;         // The cloud emitters (CloudsEmitterTreeDefs.h): they need the light volume
+		bool  lightVolume = true;      // The light volume (CloudsFroxelDefs.h)
+		bool  lightVolumeSet = false;  // LightVolume was given (otherwise it follows Emitters)
 		float emitterStrength = 2.0f;
 		float size = 400.0f;
 		float opacity = 0.6f;
@@ -160,7 +162,15 @@ namespace
 		s.dynamicLightStrength = max(0.0f, GetFloat(lines, region, "DynamicLightStrength", def.dynamicLightStrength));
 		s.emitters = GetFloat(lines, region, "Emitters", def.emitters ? 1.0f : 0.0f) != 0.0f;
 		s.emitterStrength = max(0.0f, GetFloat(lines, region, "EmitterStrength", def.emitterStrength));
-		s.lightVolume = GetFloat(lines, region, "LightVolume", def.lightVolume ? 1.0f : 0.0f) != 0.0f;
+		// LightVolume follows Emitters, unless it's given here (or in AllRegions, for a region)
+		const std::string lightVolumeValue = GetFileKeyValue(lines, Key(region, "LightVolume"));
+		if (!lightVolumeValue.empty())
+		{
+			s.lightVolume = atof(lightVolumeValue.c_str()) != 0.0;
+			s.lightVolumeSet = true;
+		}
+		else if (!def.lightVolumeSet)
+			s.lightVolume = s.emitters;
 		s.size       = max(1.0f, GetFloat(lines, region, "Size", def.size));
 		s.opacity    = min(max(GetFloat(lines, region, "Opacity", def.opacity), 0.0f), 0.9999f);
 		s.coverage   = min(max(GetFloat(lines, region, "Coverage", def.coverage), 0.0f), 1.0f);
@@ -248,6 +258,8 @@ namespace
 					mission.c_str(), i, s.downsample, s.downsample, s.steps, s.lightSteps, (int)s.blueNoise,
 					(int)s.temporal, s.temporalWeight,
 					s.size, s.coverage, s.opacity, s.range, (int)s.emitters, s.emitterStrength, (int)s.lightVolume, s.minOpacity);
+			if (s.enabled && s.emitters && !s.lightVolume)
+				log_debug("[DBG] [PROF] [CLOUDS] region %d: Emitters = 1 needs LightVolume = 1: no emitters", i);
 			if (s.enabled && s.fade)
 				log_debug("[DBG] [PROF] [CLOUDS] region %d layers: axis %0.3f, %0.3f, %0.3f, fade %0.0f..%0.0f m, upper coverage %0.2f, "
 					"upper opacity %0.2f, upper min opacity %0.2f", i, s.fadeAxis[0], s.fadeAxis[1], s.fadeAxis[2], s.fadeStart, s.fadeEnd,
@@ -598,7 +610,8 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 	// The cloud emitters. Their light is the texels' 8-bit color times their area: real lights
 	// are much brighter than that, so EmitterStrength 1 is this much.
 	constexpr float EMITTER_BASE_STRENGTH = 25.0f;
-	cb.emitterLights = (s.emitters && s.emitterStrength > 0.0f) ? 1.0f : 0.0f;
+	// The emitters light the clouds through the light volume only
+	cb.emitterLights = (s.emitters && s.lightVolume && s.emitterStrength > 0.0f) ? 1.0f : 0.0f;
 	cb.emitterStrength = s.emitterStrength * EMITTER_BASE_STRENGTH;
 	cb.lightVolume = s.lightVolume ? 1.0f : 0.0f;
 	cb.numDynamicLights = 0.0f; // RenderClouds() sets it

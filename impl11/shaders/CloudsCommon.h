@@ -13,9 +13,10 @@
  * rim when looking toward a light). The first light, if it casts shadows, is also shadowed by the
  * cloud itself: a few base-density samples toward it give the optical depth, and two "octaves"
  * of attenuation (Wrenninge's approximation of multiple scattering) keep thick clouds from going
- * black. The lasers, explosions and light emitters are integrated analytically along each step
- * (DynamicLightsOverStep()), only over the part of the ray inside each light's range and, for
- * a spotlight, its cone (DynamicLightSpans()).
+ * black. The lasers, explosions and light-emitting materials are integrated analytically along
+ * each step (DynamicLightsOverStep()), only over the part of the ray inside each light's range
+ * and, for a spotlight, its cone (DynamicLightSpans()); with the light volume (LightVolume), only
+ * the nearest cones are, and the volume has the rest, and the cloud emitters.
  *
  * Optionally, two layers (FadeStart, FadeEnd): along an axis, the coverage and the extinction
  * blend from the lower layer's to the upper one's (LayerAt()). When one layer has no clouds, each
@@ -29,9 +30,6 @@
 Texture3D texBase   : register(t1); // The base shape, equalized to 0..1
 Texture3D texDetail : register(t2); // The detail (Worley), 0..1
 Texture2D<float> texBlueNoise : register(t3); // 64 x 64 blue noise, 0..1, tiled over the screen
-#include "CloudsEmitterDefs.h"
-// The cloud emitters' lights (CloudsEmittersCommon.h), when emitterLights is 1
-StructuredBuffer<CloudEmitterLight> cloudEmitters : register(t4);
 // The light volume (LightVolume = 1, CloudsFroxelDefs.h): the dynamic lights' and the emitters'
 // light, read instead of evaluating them per step
 #include "CloudsFroxelDefs.h"
@@ -49,10 +47,9 @@ SamplerState samWrap : register(s0); // Trilinear, wrap
 #include "shading_system.h" // b4: the lasers', explosions' and light emitters' lights (LightPoint*, num_lasers)
 
 #define CLOUDS_MAX_LIGHT_STEPS 8
-// The dynamic lights' slots in the light mask: the lasers and explosions (LightPoint*) in 0..15,
-// the cloud emitters in 16..31
-#define CLOUD_EMITTER_SLOT MAX_CB_POINT_LIGHTS
-#define CLOUD_LIGHT_SLOTS (MAX_CB_POINT_LIGHTS + CLOUD_EMITTER_LIGHTS)
+// The dynamic lights' slots in the light mask: the lasers and explosions (LightPoint*, or the
+// cones with the light volume)
+#define CLOUD_LIGHT_SLOTS MAX_CB_POINT_LIGHTS
 
 // The lasers' light fades with their distance to the camera, as in ComputeDynamicLights()
 // (PBRAddV2Common.h): quickly for the cockpit flash, slowly for distant lasers
@@ -270,11 +267,11 @@ StepLight GetStepLight(uint i)
 }
 
 // The dynamic lights this pixel's ray passes through between tStart and tEnd, as a bit mask
-// (the lasers and explosions in the bits 0..15, the cloud emitters in 16..31), and for each one
+// (one bit per light), and for each one
 // the part [lo, hi] of the ray that its light reaches: inside its range (a sphere) and, for a
 // spotlight, its cone. span is where any of them does. Computed once per pixel, so each step
 // only looks at those lights, and only where they reach.
-uint DynamicLightSpans(float3 dirNeg, float tStart, float tEnd, bool lasers, bool emitters,
+uint DynamicLightSpans(float3 dirNeg, float tStart, float tEnd, bool lasers,
 	out float2 lightSpan[CLOUD_LIGHT_SLOTS], out float2 span)
 {
 	uint mask = 0;
@@ -282,21 +279,6 @@ uint DynamicLightSpans(float3 dirNeg, float tStart, float tEnd, bool lasers, boo
 	[unroll]
 	for (int k = 0; k < CLOUD_LIGHT_SLOTS; k++)
 		lightSpan[k] = 0.0;
-	// The cloud emitters: point lights with a range
-	if (emitters)
-	{
-		[loop]
-		for (uint e = 0; e < CLOUD_EMITTER_LIGHTS; e++)
-		{
-			const float4 Pr = cloudEmitters[e].posRangeSqr;
-			float lo = tStart, hi = tEnd;
-			if (Pr.w <= 0.0 || !RaySphereSpan(Pr.xyz, dirNeg, Pr.w, lo, hi))
-				continue;
-			lightSpan[CLOUD_EMITTER_SLOT + e] = float2(lo, hi);
-			span = float2(min(span.x, lo), max(span.y, hi));
-			mask |= 1u << (CLOUD_EMITTER_SLOT + e);
-		}
-	}
 	if (!lasers)
 		return mask;
 	const uint numLights = NumStepLights();
@@ -342,11 +324,9 @@ uint DynamicLightSpans(float3 dirNeg, float tStart, float tEnd, bool lasers, boo
 // to the light's range (instead of ComputeDynamicLights()' fade to 0 there, where the light is
 // already too faint to see) and to its cone (DynamicLightSpans()). The cone, the phase and the
 // transmittance are taken where the step passes closest to the light.
-// The cloud emitters (the slots from CLOUD_EMITTER_SLOT on) are falloff / d^2 lights with their
-// own strength (EmitterStrength, already in their color), not DynamicLightStrength.
 float3 DynamicLightsOverStep(uint mask, float2 lightSpan[CLOUD_LIGHT_SLOTS], float3 dirNeg, float t0, float t1, float sigma)
 {
-	float3 sum = 0.0, emitted = 0.0;
+	float3 sum = 0.0;
 	uint m = mask;
 	[loop]
 	while (m != 0)
@@ -357,19 +337,6 @@ float3 DynamicLightsOverStep(uint mask, float2 lightSpan[CLOUD_LIGHT_SLOTS], flo
 		const float a = max(t0, lightSpan[i].x), b = min(t1, lightSpan[i].y);
 		if (b <= a)
 			continue;
-		if (i >= CLOUD_EMITTER_SLOT)
-		{
-			const CloudEmitterLight e = cloudEmitters[i - CLOUD_EMITTER_SLOT];
-			const float3 Pe = e.posRangeSqr.xyz;
-			const float tce = dot(Pe, dirNeg);
-			// Within a meter of the light, its light stops growing (h >= 1)
-			const float he = sqrt(max(dot(Pe, Pe) - tce * tce, 1.0));
-			const float integralE = (atan((b - tce) / he) - atan((a - tce) / he)) / he;
-			const float tme = clamp(tce, a, b);
-			const float3 Le = normalize(Pe - tme * dirNeg);
-			emitted += exp(-sigma * (tme - t0)) * integralE * Phase(dot(dirNeg, Le), phaseG) * e.color.rgb;
-			continue;
-		}
 		const StepLight l = GetStepLight(i);
 		const float3 P = l.posFalloff.xyz;
 		const float tc = dot(P, dirNeg);
@@ -411,7 +378,7 @@ float3 DynamicLightsOverStep(uint mask, float2 lightSpan[CLOUD_LIGHT_SLOTS], flo
 		// light_cloud_strength: the material's own scale for the clouds
 		sum += exp(-sigma * (tm - t0)) * integral * cone * l.cloudStrength * Phase(dot(dirNeg, L), phaseG) * l.colorRangeSqr.rgb;
 	}
-	return laser_light_intensity * dynamicLightStrength * sum + emitted;
+	return laser_light_intensity * dynamicLightStrength * sum;
 }
 
 #define CLOUDS_MAX_STEPS 128
@@ -497,8 +464,7 @@ CloudsOutput main(PixelShaderInput input)
 	const bool bLightVolume = lightVolume > 0.5;
 	// (With the light volume, only the cone lights: NumStepLights())
 	const uint lightMask = DynamicLightSpans(dvNeg, tStart, tEnd,
-		NumStepLights() > 0 && dynamicLightStrength > 0.0,
-		!bLightVolume && emitterLights > 0.5, lightSpan, lightsSpan);
+		NumStepLights() > 0 && dynamicLightStrength > 0.0, lightSpan, lightsSpan);
 	// The light volume: this pixel's position in it (u, v), and its eye's slices
 	const float2 froxelSceneMin = vrMode > 0.5 ? float2(0.0, 0.0) : viewport.xy;
 	const float2 froxelSceneSize = vrMode > 0.5 ? fullSize : viewport.zw;

@@ -1,6 +1,6 @@
 /*
  * The cloud emitters' hierarchy (Emitters with LightVolume = 1): the screen's emitter texels
- * (the GI emitters' test, as in CloudsEmittersCommon.h) summed into a pyramid, a quadtree whose
+ * (the GI emitters' test, EmitterTexelLight()) summed into a pyramid, a quadtree whose
  * nodes are groups of emitters. The light volume (CloudsFroxels.hlsl) walks it per 8 x 8 block of
  * cells: a node is used as one light when it's small compared to its distance to the block
  * (Barnes-Hut), or smaller than a cell, otherwise its 4 children are, down to the base level. Near
@@ -31,8 +31,8 @@
 #define EMITTER_TREE_THETA 0.5     // A node is one light when its spread < THETA * its distance to the block
 #define EMITTER_TREE_MIN_SPREAD 1.0 // ... or when its spread is below this many cell widths (at its distance)
 #define EMITTER_TREE_MAX_NODES 128 // The most nodes a block of cells keeps
-// A node's range: where its light falls below this (lower than the tiles' EMITTER_CUTOFF: a node
-// and its children have different ranges, and the step where one replaces the other is smaller)
+// A node's range: where its light falls below this (low: a node and its children have different
+// ranges, and the step where one replaces the other is smaller)
 #define EMITTER_TREE_CUTOFF 0.0025
 
 #endif

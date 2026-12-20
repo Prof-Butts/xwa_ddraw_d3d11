@@ -89,8 +89,8 @@ cbuffer ConstantBuffer : register(b13)
 	float  historyValid;   // 1: the history holds the previous frame
 	float  temporalUnused;
 	// 832 bytes
-	// The cloud emitters (CloudsEmittersCommon.h)
-	float  emitterLights;   // 1: the emitter lights (t4 in the march) light the clouds
+	// The cloud emitters (CloudsEmitterTreeDefs.h): only with the light volume
+	float  emitterLights;   // 1: the emitters light the clouds (through the light volume)
 	float  emitterStrength; // EmitterStrength, with the built-in scale
 	float  lightVolume;     // LightVolume: 1: the dynamic lights come from the light volume (CloudsFroxelDefs.h)
 	float  numDynamicLights; // The lights in the light clusters' buffer (LightClustersDefs.h)

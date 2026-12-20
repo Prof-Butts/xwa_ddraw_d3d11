@@ -27,24 +27,21 @@
  * The nearest cone lights (marked in extra.y, MAX_MARCH_CONES of them) are left out: the march
  * evaluates them per step, per pixel, because their sharp edges near the ships are much smaller
  * than a cell (they lit or missed whole cells, and leaked onto the hulls at the silhouettes).
- * The cloud emitters aren't in the clusters. With the emitters' hierarchy (emitterTreeOn,
- * CloudsEmitterTreeDefs.h), each 8 x 8 block of cells walks it once (Barnes-Hut: a node is one
- * light when its spread is small compared to its distance to the block, or smaller than a cell,
- * otherwise its children are), and its cells evaluate the nodes it kept. Without it, the
- * block tests the 16 tiles' lights against its bounding box, and its cells evaluate the ones that
- * reach it.
+ * The cloud emitters aren't in the clusters: they come from their hierarchy (emitterTreeOn,
+ * CloudsEmitterTreeDefs.h). Each 8 x 8 block of cells walks it once (Barnes-Hut: a node is one
+ * light when its box is small compared to its distance to the block, or smaller than a cell,
+ * otherwise its children are), and its cells evaluate the nodes it kept.
  */
 #include "CloudsCB.h"       // b13: the view ray, range, phaseG, dynamicLightStrength, the emitters
 #include "WorldRayCommon.h"
 #include "shading_system.h" // b4: laser_light_intensity, sqr_attenuation
 #include "LightClustersDefs.h"
-#include "CloudsEmitterDefs.h"
 #include "CloudsFroxelDefs.h"
 #include "CloudsPhase.h"
 
 Buffer<float4> dynamicLights : register(t1); // DYNAMIC_LIGHT_FLOAT4S per light
 Buffer<uint> clusters : register(t2);
-StructuredBuffer<CloudEmitterLight> cloudEmitters : register(t3);
+// t3: unused
 // The nearest (x) and farthest (y) surfaces per cell column. x: the cell's column, y: its row + eye * FROXELS_Y
 Texture2D<float2> froxelSurface : register(t4);
 // The emitters' hierarchy (emitterTreeOn): its two textures, with all their levels
@@ -56,9 +53,7 @@ Texture2D<float4> emitterTreeMax : register(t8);
 RWTexture3D<float4> froxels : register(u0);     // Up to the farthest surface (a: its distance)
 RWTexture3D<float4> froxelsNear : register(u1); // Up to the nearest surface (a: its distance)
 
-// The cloud emitters that reach this group's block of cells
-groupshared uint gsNumEmitters;
-groupshared uint gsEmitters[CLOUD_EMITTER_LIGHTS];
+// This group's block of cells: its bounding box
 groupshared float3 gsBoxMin, gsBoxMax;
 // A cell's width per meter of distance, at the block's center
 groupshared float gsCellPerMeter;
@@ -304,7 +299,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 	const float tbSlice = FroxelSliceDistance(k + 1, range);
 	const float t = FroxelSliceDistance(k + 0.5, range);
 
-	// The cloud emitters that reach this block of cells (its bounding box over the slice)
+	// This block of cells: its bounding box over the slice, for the emitters' hierarchy
 	if (gi == 0)
 	{
 		const float2 b0 = sceneMin + sceneSize * (gid.xy * 8) / cells;
@@ -329,25 +324,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 		// A cell's width per meter there (the rays are normalized)
 		const float2 bc = 0.5 * (b0 + b1);
 		gsCellPerMeter = length(ViewRay(bc + float2(sceneSize.x / FROXELS_X, 0.0), eye) - ViewRay(bc, eye));
-		gsNumEmitters = 0;
 		gsTreeCount = 0;
 	}
 	GroupMemoryBarrierWithGroupSync();
 	if (emitterTreeOn > 0.5)
-	{
 		WalkEmitterTree(gi);
-	}
-	else if (emitterLights > 0.5 && gi < CLOUD_EMITTER_LIGHTS)
-	{
-		const float4 Pr = cloudEmitters[gi].posRangeSqr;
-		const float3 d = max(max(gsBoxMin - Pr.xyz, 0.0), Pr.xyz - gsBoxMax);
-		if (Pr.w > 0.0 && dot(d, d) < Pr.w)
-		{
-			uint slot;
-			InterlockedAdd(gsNumEmitters, 1, slot);
-			gsEmitters[slot] = gi;
-		}
-	}
 	GroupMemoryBarrierWithGroupSync();
 
 	// Two versions of the cell: integrated up to the farthest surface in its patch of the screen
@@ -424,26 +405,6 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 		}
 		sum += laser_light_intensity * dynamicLightStrength * lasers;
 		sumNear += laser_light_intensity * dynamicLightStrength * lasersNear;
-	}
-	// The cloud emitters (Emitters) that reach this block: 1 / d^2 lights with their own strength,
-	// already in their color
-	const uint numEmitters = gsNumEmitters;
-	[loop]
-	for (uint e = 0; e < numEmitters; e++)
-	{
-		const CloudEmitterLight l = cloudEmitters[gsEmitters[e]];
-		const float rangeSqr = l.posRangeSqr.w;
-		const float3 P = l.posRangeSqr.xyz;
-		const float tc = dot(P, dirNeg);
-		const float h2 = max(dot(P, P) - tc * tc, 0.0);
-		float a, b;
-		if (!SegmentInRange(tc, h2, rangeSqr, ta, tb, a, b))
-			continue;
-		const float2 integral = FalloffIntegrals(tc, sqrt(max(h2 + R2, 1.0)), a, b, tbNear);
-		const float3 L = normalize(P - clamp(tc, a, b) * dirNeg);
-		const float3 c = Phase(dot(dirNeg, L), phaseG) * l.color.rgb;
-		sum += integral.x * c;
-		sumNear += integral.y * c;
 	}
 	// The emitters' hierarchy: the nodes this block kept
 	const uint numNodes = gsTreeCount;

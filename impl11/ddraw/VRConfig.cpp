@@ -21,6 +21,9 @@ const float DEFAULT_METRIC_MULT = 1.0f;
 const float DEFAULT_HUD_PARALLAX = 65536.0f;
 const float DEFAULT_TEXT_PARALLAX = 0.45f;
 const float DEFAULT_FLOATING_GUI_PARALLAX = 0.450f;
+// GUI_depth's lowest value. The floating GUI (and the VR map, displayed flat at this depth)
+// vanishes at 0: the vertex shader divides by the depth
+const float MIN_FLOATING_GUI_PARALLAX = 0.2f;
 const float DEFAULT_FLOATING_OBJ_PARALLAX = -0.025f;
 
 const float DEFAULT_TECH_LIB_PARALLAX = -2.0f;
@@ -533,7 +536,7 @@ void LoadVRParams() {
 			}
 			else if (_stricmp(param, GUI_PARALLAX_VRPARAM) == 0) {
 				// "Floating" GUI elements: targetting computer and the like
-				g_fFloatingGUIDepth = fValue;
+				g_fFloatingGUIDepth = max(MIN_FLOATING_GUI_PARALLAX, fValue);
 			}
 			else if (_stricmp(param, GUI_OBJ_PARALLAX_VRPARAM) == 0) {
 				// "Floating" GUI targeted elements
@@ -4339,7 +4342,7 @@ void IncreaseHUDParallax(float Delta) {
 }
 
 void IncreaseFloatingGUIParallax(float Delta) {
-	g_fFloatingGUIDepth += Delta;
+	g_fFloatingGUIDepth = max(MIN_FLOATING_GUI_PARALLAX, g_fFloatingGUIDepth + Delta);
 	log_debug("[DBG] GUI parallax: %f", g_fFloatingGUIDepth);
 }
 

@@ -2439,6 +2439,48 @@ bool Direct3DDevice::ComputeCentroid(LPD3DINSTRUCTION instruction, UINT curIndex
 }
 
 /*
+ * SteamVR: where each sun's center lands in each eye, as UVs of that eye's buffer (filled when the
+ * procedural sun is drawn, read by RenderSunFlare()). x < -1000: the sun is behind that eye.
+ */
+Vector2 g_SunEyeUVsVR[MAX_SUN_FLARES][2];
+
+// The skybox's mult_z_override: sends it (and the suns drawn with it) to "infinity"
+constexpr float SKYBOX_MULT_Z_OVERRIDE = 5000.0f;
+
+/*
+ * Projects a sun's centroid (ComputeCentroid(): the metric back-projection; in VR, its two Y flips,
+ * one in backProjectMetric() and one in ComputeCentroid(), cancel out) into both
+ * eyes the way SBSVertexShader places the sun's vertices: the same y_center, depth override,
+ * view matrix and per-eye projections, so the flare lines up with the procedural sun.
+ */
+static void ProjectSunCentroidVR(const Vector3& centroid, bool bSkyBox, Vector2 uvs[2])
+{
+	const MetricReconstructionCB& m = g_MetricRecCBuffer;
+	Vector3 P = centroid; // Already in the shader's convention
+	// backProjectMetric() uses the CPU's y_center; the GPU's is 0 in the external view (Flip())
+	const bool bExternal = PlayerDataTable[*g_playerIndex].Camera.ExternalCamera;
+	const float yCenterGPU = bExternal ? 0.0f : m.mr_y_center;
+	P.y += P.z * (m.mr_y_center - yCenterGPU) / m.mr_FOVscale;
+	// The skybox (and the suns drawn with it) is pushed away: mult_z_override scales the whole point
+	if (bSkyBox)
+	{
+		const float s = SKYBOX_MULT_Z_OVERRIDE / m.mr_cur_metric_scale;
+		P.x *= s; P.y *= s; P.z *= s;
+	}
+	// The shader flips Z, then applies the view matrix and each eye's projection
+	const Vector4 Q(P.x, P.y, -P.z, 1.0f);
+	const Matrix4 proj[2] = { g_FullProjMatrixLeft, g_FullProjMatrixRight };
+	for (int eye = 0; eye < 2; eye++)
+	{
+		const Vector4 C = proj[eye] * g_VSMatrixCB.viewMat * Q;
+		if (C.w <= 1e-6f)
+			uvs[eye] = Vector2(-10000.0f, -10000.0f);
+		else
+			uvs[eye] = Vector2(0.5f + 0.5f * C.x / C.w, 0.5f - 0.5f * C.y / C.w);
+	}
+}
+
+/*
  Computes the 2D centroid of the given instruction as specified by its UV coordinates.
  i.e. if UV = (0.5, 0.5) is visible on the screen, this function will return true and
  a 2D point in in-game coordinates that corresponds to that UV.
@@ -5091,6 +5133,10 @@ HRESULT Direct3DDevice::Execute(
 							g_SunCentroids2D[SunFlareIdx].x = q.x;
 							g_SunCentroids2D[SunFlareIdx].y = q.y;
 
+							// SteamVR: where this sun lands in each eye, for its flare (RenderSunFlare())
+							if (g_bUseSteamVR)
+								ProjectSunCentroidVR(SunCentroid, g_bIsSkyBox && !bIsDS2CoreExplosion, g_SunEyeUVsVR[SunFlareIdx]);
+
 							if (!g_bEnableVR) {
 								InGameToScreenCoords((UINT)g_nonVRViewport.TopLeftX, (UINT)g_nonVRViewport.TopLeftY,
 									(UINT)g_nonVRViewport.Width, (UINT)g_nonVRViewport.Height, q.x, q.y, &X, &Y);
@@ -5129,7 +5175,7 @@ HRESULT Direct3DDevice::Execute(
 
 					// Send the skybox to infinity:
 					g_VSCBuffer.sz_override = 1.52590219E-05f;
-					g_VSCBuffer.mult_z_override = 5000.0f; // Infinity is probably at 65535, we can probably multiply by something bigger here.
+					g_VSCBuffer.mult_z_override = SKYBOX_MULT_Z_OVERRIDE; // Infinity is probably at 65535, we can probably multiply by something bigger here.
 					g_PSCBuffer.bIsShadeless = 1;
 					g_PSCBuffer.fPosNormalAlpha = 0.0f;
 					g_PSCBuffer.special_control.ExclusiveMask = SPECIAL_CONTROL_BACKGROUND;

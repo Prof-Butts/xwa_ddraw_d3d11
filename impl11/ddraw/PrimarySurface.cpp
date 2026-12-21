@@ -10966,6 +10966,72 @@ void PrimarySurface::RenderSunFlare()
 	for (int i = 0; i < g_iSunFlareCount; i++)
 		g_ShadertoyBuffer.SunColor[i] = g_SunColors[i];
 	g_ShadertoyBuffer.SunFlareCount = g_iSunFlareCount;
+
+	// SteamVR: one full-screen pass per eye, like the flat path, with the sun's center where the
+	// procedural sun was drawn in each eye (ProjectSunCentroidVR(), when the sun was drawn). The
+	// shaders only draw the flare of sun 0.
+	if (g_bUseSteamVR)
+	{
+		const float W = (float)resources->_backbufferWidth, H = (float)resources->_backbufferHeight;
+		extern Vector2 g_SunEyeUVsVR[MAX_SUN_FLARES][2];
+		g_ShadertoyBuffer.iResolution[0] = W;
+		g_ShadertoyBuffer.iResolution[1] = H;
+		g_ShadertoyBuffer.SunCoords[0].x = g_SunEyeUVsVR[0][0].x * W;
+		g_ShadertoyBuffer.SunCoords[0].y = g_SunEyeUVsVR[0][0].y * H;
+		g_ShadertoyBuffer.SunCoords[0].z = g_SunEyeUVsVR[0][1].x * W;
+		g_ShadertoyBuffer.SunCoords[0].w = g_SunEyeUVsVR[0][1].y * H;
+		resources->InitRasterizerState(resources->_rasterizerState);
+		resources->InitPSConstantBufferHyperspace(resources->_hyperspaceConstantBuffer.GetAddressOf(), &g_ShadertoyBuffer);
+		resources->InitPixelShader(resources->_sunFlareShaderPS_VR);
+
+		// Both eyes' current image
+		context->ResolveSubresource(resources->_offscreenBufferAsInput, 0, resources->_offscreenBuffer, 0, BACKBUFFER_FORMAT);
+		context->ResolveSubresource(
+			resources->_offscreenBufferAsInput, D3D11CalcSubresource(0, 1, 1),
+			resources->_offscreenBuffer, D3D11CalcSubresource(0, 1, 1), BACKBUFFER_FORMAT);
+
+		viewport.TopLeftX = 0.0f;
+		viewport.TopLeftY = 0.0f;
+		viewport.Width    = W;
+		viewport.Height   = H;
+		viewport.MinDepth = D3D11_MIN_DEPTH;
+		viewport.MaxDepth = D3D11_MAX_DEPTH;
+		resources->InitViewport(&viewport);
+
+		// A full-screen quad per eye
+		resources->InitVSConstantBuffer2D(resources->_mainShadersConstantBuffer.GetAddressOf(),
+			0.0f, 1.0f, 1.0f, 1.0f, 0.0f); // Do not use 3D projection matrices
+		UINT stride = sizeof(MainVertex), offset = 0;
+		resources->InitVertexBuffer(resources->_postProcessVertBuffer.GetAddressOf(), &stride, &offset);
+		resources->InitInputLayout(resources->_mainInputLayout);
+		resources->InitVertexShader(resources->_mainVertexShaderVR);
+		resources->InitTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+		context->ClearRenderTargetView(resources->_renderTargetViewPost, bgColor);
+		context->OMSetRenderTargets(1, resources->_renderTargetViewPost.GetAddressOf(), NULL);
+		// t3: the volumetric clouds, which dim the flare (null: no clouds)
+		ID3D11ShaderResourceView* srvs[4] = {
+			resources->_offscreenAsInputShaderResourceView.Get(),
+			resources->_depthBufSRV.Get(),
+			resources->_backgroundBufferSRV.Get(),
+			s_cloudsFrameResult
+		};
+		context->PSSetShaderResources(0, 4, srvs);
+		context->DrawInstanced(6, 2, 0, 0);
+
+		// The clouds' texture is a render target again next frame
+		ID3D11ShaderResourceView* nullSRV = nullptr;
+		context->PSSetShaderResources(3, 1, &nullSRV);
+
+		if (g_bDumpSSAOBuffers)
+			DirectX::SaveWICTextureToFile(context, resources->_offscreenBufferPost, GUID_ContainerFormatPng, L"C:\Temp\_sunFlare.png");
+
+		context->CopyResource(resources->_offscreenBuffer, resources->_offscreenBufferPost);
+		resources->InitInputLayout(resources->_inputLayout);
+		this->_deviceResources->EndAnnotatedEvent();
+		return;
+	}
+
 	// g_ShadertoyBuffer.FOVscale must be set! We'll need it for this shader
 	if (g_bEnableVR) {
 		float u, v;
@@ -14297,7 +14363,7 @@ HRESULT PrimarySurface::Flip(
 			// Render the sun flare (if applicable)
 			if (g_bReshadeEnabled && g_bProceduralSuns && !g_b3DSunPresent && !g_b3DSkydomePresent &&
 				g_ShadertoyBuffer.SunFlareCount > 0 && g_ShadertoyBuffer.flare_intensity > 0.01f &&
-				!g_bUseSteamVR) // Temporary: sun flares don't worki well in VR mode.
+				(!g_bEnableVR || g_bUseSteamVR)) // Not in DirectSBS (unused)
 			{
 				// We need to set the blend state properly for Bloom, or else we might get
 				// different results when brackets are rendered because they alter the 

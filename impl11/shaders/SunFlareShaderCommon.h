@@ -39,7 +39,11 @@ SamplerState bgSampler : register(s0);
 
 
 // The depth buffer: we'll use this as a mask since the sun should be at infinity
+#ifdef INSTANCED_RENDERING
+Texture2DArray depthTex   : register(t1);
+#else
 Texture2D    depthTex     : register(t1);
+#endif
 SamplerState depthSampler : register(s1);
 
 // The stellar backdrop texture: this is _only_ the stars and other backdrops.
@@ -48,19 +52,30 @@ SamplerState depthSampler : register(s1);
 Texture2DArray stellarBckTex : register(t2);
 #else
 Texture2D      stellarBckTex : register(t2);
+#endif
 
-// Flat mode: the volumetric clouds' result this frame (PrimarySurface::RenderClouds(), at
-// 1 / marchScale of the resolution): premultiplied color, alpha = how much the clouds cover the
-// view along each pixel's ray. Unbound without clouds: it reads 0.
+// The volumetric clouds' result this frame (PrimarySurface::RenderClouds(), at 1 / marchScale of
+// the resolution; one slice per eye in VR): premultiplied color, alpha = how much the clouds
+// cover the view along each pixel's ray. Unbound without clouds: it reads 0.
+#ifdef INSTANCED_RENDERING
+Texture2DArray cloudsTex     : register(t3);
+#else
 Texture2D      cloudsTex     : register(t3);
+#endif
 
 // How much light the clouds let through toward the sun: 1 - their coverage around the sun's pixel
-// (uv: full screen), averaged over 5 x 5 texels so that the flare fades smoothly as the sun
-// crosses a cloud's edge, and the clouds' leftover per-frame noise doesn't make it flicker
-float CloudsTransmittanceAtSun(float2 uv)
+// (uv: full screen, or the eye's buffer in VR), averaged over 5 x 5 texels so that the flare fades
+// smoothly as the sun crosses a cloud's edge, and the clouds' leftover per-frame noise doesn't
+// make it flicker
+float CloudsTransmittanceAtSun(float2 uv, uint slice)
 {
 	uint w, h;
+#ifdef INSTANCED_RENDERING
+	uint elements;
+	cloudsTex.GetDimensions(w, h, elements);
+#else
 	cloudsTex.GetDimensions(w, h);
+#endif
 	if (w == 0 || h == 0)
 		return 1.0;
 	const int2 q = int2(uv * float2(w, h));
@@ -70,11 +85,17 @@ float CloudsTransmittanceAtSun(float2 uv)
 	{
 		[unroll]
 		for (int dx = -2; dx <= 2; dx++)
-			coverage += cloudsTex.Load(int3(clamp(q + int2(dx, dy), 0, int2(w, h) - 1), 0)).a;
+		{
+			const int2 t = clamp(q + int2(dx, dy), 0, int2(w, h) - 1);
+#ifdef INSTANCED_RENDERING
+			coverage += cloudsTex.Load(int4(t, slice, 0)).a;
+#else
+			coverage += cloudsTex.Load(int3(t, 0)).a;
+#endif
+		}
 	}
 	return saturate(1.0 - coverage / 25.0);
 }
-#endif
 
 #define INFINITY_Z 30000.0
 
@@ -96,16 +117,23 @@ float CloudsTransmittanceAtSun(float2 uv)
 
  */
 
+#ifdef INSTANCED_RENDERING
+// SteamVR: a full-screen pass per eye (MainVertexShaderVR)
+struct PixelShaderInput
+{
+	float4 pos    : SV_POSITION;
+	float2 uv     : TEXCOORD;
+	uint   viewId : SV_RenderTargetArrayIndex;
+};
+#else
 struct PixelShaderInput
 {
 	float4 pos    : SV_POSITION;
 	float4 color  : COLOR0;
 	float2 uv     : TEXCOORD0;
-    float4 pos3D  : COLOR1;
-#ifdef INSTANCED_RENDERING
-    uint   viewId : SV_RenderTargetArrayIndex;
-#endif
+	float4 pos3D  : COLOR1;
 };
+#endif
 
 struct PixelShaderOutput
 {
@@ -343,6 +371,42 @@ float sdLine(in vec2 p, in vec2 a, in vec2 b)
 }
 */
 
+#ifdef INSTANCED_RENDERING
+/*
+ * SteamVR, once per eye. SunCoords[0]: the sun's center in the left eye (xy) and the right eye
+ * (zw), in pixels of the eye's buffer (iResolution), projected like the procedural sun itself
+ * (ProjectSunCentroidVR()); x < -1000: behind that eye. The rest works like the flat path.
+ */
+PixelShaderOutput main(PixelShaderInput input) {
+	PixelShaderOutput output;
+	const uint eye = input.viewId;
+	output.color = bgTex.Load(int4(int2(input.pos.xy), eye, 0));
+
+	const float2 sunPix = (eye == 0) ? SunCoords[0].xy : SunCoords[0].zw;
+	if (sunPix.x < -1000.0)
+		return output;
+
+	// The sun's pixel, clamped to the eye's buffer (the sun can be partly visible with its center
+	// just outside): the flare goes away if anything covers it
+	const int2 sunTexel = clamp(int2(sunPix), 0, int2(iResolution.xy) - 1);
+	if (depthTex.Load(int4(sunTexel, eye, 0)).z < INFINITY_Z)
+		return output;
+	const float4 backdropSample = stellarBckTex.Load(int4(sunTexel, eye, 0));
+	const float backdropLevel = dot(backdropSample.rgb, float3(0.299, 0.587, 0.114));
+	if (backdropLevel < 0.8)
+		return output;
+	const float cloudsT = CloudsTransmittanceAtSun((float2(sunTexel) + 0.5) / iResolution.xy, eye);
+	if (cloudsT < 0.01)
+		return output;
+
+	// The same space as the flat path: (0,0) at the center, -1..1 along the shorter side
+	const float2 fragCoord = input.pos.xy;
+	const float2 p      = (2.0 * fragCoord - iResolution.xy) / min(iResolution.x, iResolution.y);
+	const float2 sunPos = (2.0 * sunPix    - iResolution.xy) / min(iResolution.x, iResolution.y);
+	output.color.rgb += cloudsT * flare_intensity * lensflare(p, sunPos, 0, smoothstep(0.6, 1.0, cloudsT));
+	return output;
+}
+#else
 PixelShaderOutput main(PixelShaderInput input) {
 	PixelShaderOutput output;
 	vec2 fragCoord = input.uv * iResolution.xy;
@@ -357,11 +421,7 @@ PixelShaderOutput main(PixelShaderInput input) {
 		// DEBUG section. This will enable mip maps in this shader
 		output.color = bgTex.SampleLevel(bgSampler, input.uv, 5.0);
 #else
-#ifdef INSTANCED_RENDERING
-        output.color = bgTex.Sample(bgSampler, float3(input.uv, input.viewId));
-#else
-        output.color = bgTex.Sample(bgSampler, input.uv);
-#endif
+		output.color = bgTex.Sample(bgSampler, input.uv);
 #endif
 
 	// Early exit: avoid rendering outside the original viewport edges
@@ -411,25 +471,16 @@ PixelShaderOutput main(PixelShaderInput input) {
 	// Now let's sample the stellar background color at the location where the sun was rendered.
 	// If the color isn't bright enough, the sun was obscured by something else (e.g. a thick cloud)
 	// and we can inhibit the flare.
-	// TODO: Enable the VR path
-#ifdef INSTANCED_RENDERING
-	const float4 backdropSample = stellarBckTex.Sample(bgSampler, float3(SunCoords[0].xy / iResolution.xy, input.viewId));
-#else
 	const float4 backdropSample = stellarBckTex.Sample(bgSampler, SunCoords[0].xy / iResolution.xy);
-#endif
 	// This is the total backdrop brightness level, we can use this to mask the flare:
 	const float backdropLevel = dot(backdropSample.rgb, /* approx luma */ float3(0.299, 0.587, 0.114));
 	if (backdropLevel < 0.8)
 		return output;
 
 	// The volumetric clouds in front of the sun dim its flare (they're drawn before it)
-#ifdef INSTANCED_RENDERING
-	const float cloudsT = 1.0;
-#else
-	const float cloudsT = CloudsTransmittanceAtSun(SunCoords[0].xy / iResolution.xy);
+	const float cloudsT = CloudsTransmittanceAtSun(SunCoords[0].xy / iResolution.xy, 0);
 	if (cloudsT < 0.01)
 		return output;
-#endif
 
 #undef FLARE_DEBUG
 #ifndef FLARE_DEBUG
@@ -457,3 +508,4 @@ PixelShaderOutput main(PixelShaderInput input) {
 
 	return output;
 }
+#endif

@@ -63,23 +63,50 @@ Texture2DArray cloudsTex     : register(t3);
 Texture2D      cloudsTex     : register(t3);
 #endif
 
+#define INFINITY_Z 30000.0
+
 // How much light the clouds let through toward the sun: 1 - their coverage around the sun's pixel
 // (uv: full screen, or the eye's buffer in VR), averaged over 5 x 5 texels so that the flare fades
 // smoothly as the sun crosses a cloud's edge, and the clouds' leftover per-frame noise doesn't
-// make it flicker
+// make it flicker.
+// Only the texels that look at the sky count: in front of a ship, the clouds' coverage only goes
+// as far as the ship, so it's lower, and a ship crossing the 5 x 5 texels made the flare flash
+// through the fog until it covered the sun's own pixel. Each texel samples one jittered pixel of
+// its block and the temporal filter blends frames, so the texels next to a ship mix in its lower
+// coverage too: a texel only counts when its 4 neighbors look at the sky as well.
 float CloudsTransmittanceAtSun(float2 uv, uint slice)
 {
-	uint w, h;
+	uint w, h, dw, dh;
 #ifdef INSTANCED_RENDERING
 	uint elements;
 	cloudsTex.GetDimensions(w, h, elements);
+	depthTex.GetDimensions(dw, dh, elements);
 #else
 	cloudsTex.GetDimensions(w, h);
+	depthTex.GetDimensions(dw, dh);
 #endif
 	if (w == 0 || h == 0)
 		return 1.0;
 	const int2 q = int2(uv * float2(w, h));
-	float coverage = 0.0;
+	// Which texels of the 7 x 7 around the sun look at the sky: the depth at their centers, from
+	// the full-resolution positions
+	bool sky[7][7];
+	[unroll]
+	for (int sy = 0; sy < 7; sy++)
+	{
+		[unroll]
+		for (int sx = 0; sx < 7; sx++)
+		{
+			const int2 t = clamp(q + int2(sx - 3, sy - 3), 0, int2(w, h) - 1);
+			const int2 d = min(int2((float2(t) + 0.5) / float2(w, h) * float2(dw, dh)), int2(dw, dh) - 1);
+#ifdef INSTANCED_RENDERING
+			sky[sy][sx] = depthTex.Load(int4(d, slice, 0)).z >= INFINITY_Z;
+#else
+			sky[sy][sx] = depthTex.Load(int3(d, 0)).z >= INFINITY_Z;
+#endif
+		}
+	}
+	float coverage = 0.0, maxCoverage = 0.0, count = 0.0;
 	[unroll]
 	for (int dy = -2; dy <= 2; dy++)
 	{
@@ -88,16 +115,22 @@ float CloudsTransmittanceAtSun(float2 uv, uint slice)
 		{
 			const int2 t = clamp(q + int2(dx, dy), 0, int2(w, h) - 1);
 #ifdef INSTANCED_RENDERING
-			coverage += cloudsTex.Load(int4(t, slice, 0)).a;
+			const float a = cloudsTex.Load(int4(t, slice, 0)).a;
 #else
-			coverage += cloudsTex.Load(int3(t, 0)).a;
+			const float a = cloudsTex.Load(int3(t, 0)).a;
 #endif
+			maxCoverage = max(maxCoverage, a);
+			const int cx = dx + 3, cy = dy + 3;
+			if (sky[cy][cx] && sky[cy - 1][cx] && sky[cy + 1][cx] && sky[cy][cx - 1] && sky[cy][cx + 1])
+			{
+				coverage += a;
+				count += 1.0;
+			}
 		}
 	}
-	return saturate(1.0 - coverage / 25.0);
+	// No sky around (the sun shows through a gap smaller than a texel): the thickest clouds
+	return saturate(1.0 - (count > 0.0 ? coverage / count : maxCoverage));
 }
-
-#define INFINITY_Z 30000.0
 
 // DEBUG
 #define cursor_radius 0.04

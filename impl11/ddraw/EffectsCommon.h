@@ -661,6 +661,13 @@ typedef struct CloudsCBufferStruct {
 	float numMarchCones;
 	float marchConesUnused[3];
 	// 944 bytes
+	// Evolve: the coverage field's two copies (the camera's position in their tiles, 0..1)
+	float evolveOrigin1[3];
+	float evolveInvTile;       // 1 / the field's tile size (1/m)
+	// 960 bytes
+	float evolveOrigin2[3];
+	float evolve;              // How much the coverage goes up or down (0: off)
+	// 976 bytes
 } CloudsCBuffer;
 #define MAX_MARCH_CONES 16 // CloudsCBuffer::marchCones
 

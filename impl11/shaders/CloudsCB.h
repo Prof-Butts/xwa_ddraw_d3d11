@@ -108,6 +108,14 @@ cbuffer ConstantBuffer : register(b13)
 	float  numMarchCones;
 	float3 marchConesUnused;
 	// 944 bytes
+	// Evolve (Clouds.cpp): the coverage goes up or down by the base noise sampled twice at a large
+	// scale, each copy sliding slowly in its own direction. 0: off.
+	float3 evolveOrigin1;  // The camera's position in the field's first copy (0..1)
+	float  evolveInvTile;  // 1 / the field's tile size (1/m)
+	// 960 bytes
+	float3 evolveOrigin2;  // ...and in the second copy
+	float  evolve;         // How much the coverage goes up or down
+	// 976 bytes
 };
 
 struct PixelShaderInput

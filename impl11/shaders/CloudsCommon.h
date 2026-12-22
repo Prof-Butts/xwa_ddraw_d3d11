@@ -100,6 +100,18 @@ float BaseDensity(float3 ofs, float cov)
 {
 	if (cov <= 0.0)
 		return 0.0;
+	// Evolve: the coverage goes up or down from place to place, and slowly over time, so the
+	// clouds change shape where they are. The sum of the two copies is -1..1, mostly near 0, so
+	// the coverage stays the same on average. The same for every pixel: when it's off, the
+	// samples are skipped.
+	if (evolve > 0.0)
+	{
+		const float f = texBase.SampleLevel(samWrap, evolveOrigin1 + ofs * evolveInvTile, 0).r +
+			texBase.SampleLevel(samWrap, evolveOrigin2 + ofs * evolveInvTile, 0).r - 1.0;
+		cov = saturate(cov + evolve * f);
+		if (cov <= 0.0)
+			return 0.0;
+	}
 	const float b = texBase.SampleLevel(samWrap, baseOrigin + ofs * baseInvTile, 0).r;
 	// The base noise is equalized: b > 1 - coverage over exactly that fraction of space
 	const float lo = 1.0 - cov;

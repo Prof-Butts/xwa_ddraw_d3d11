@@ -26,6 +26,10 @@
  *   Region1DetailSize = 50              ; m: the size of that small noise
  *   Region1Range      = 3000            ; m: how far the clouds are drawn (they fade out before it)
  *   Region1Drift      = 0, 0, 0         ; m/s: wind, in XWA's world axes (Z up)
+ *   Region1Evolve     = 0               ; 0..0.5: the clouds slowly change shape where they are: how much the coverage
+ *                                       ;    goes up or down from place to place (0: off, and it costs nothing)
+ *   Region1EvolveSpeed = 10             ; m/s: how fast they change
+ *   Region1EvolveSize = 1500            ; m: the size of the areas that thicken or thin out together
  *
  * Two layers (optional): the settings above are the lower layer. Past an altitude along FadeAxis
  * the clouds change to the upper layer, which can have no clouds at all (a cloud deck you climb
@@ -76,6 +80,10 @@ namespace
 		float detailSize = 50.0f;
 		float range = 3000.0f;
 		float drift[3] = { 0.0f, 0.0f, 0.0f };
+		// Evolve: the coverage varies across space and slowly over time (0: off)
+		float evolve = 0.0f;
+		float evolveSpeed = 40.0f;
+		float evolveSize = 1500.0f;
 		float steps = 48.0f;
 		float lightSteps = 4.0f;
 		int   downsample = 4;
@@ -107,6 +115,7 @@ namespace
 	std::string s_missionName;
 	bool s_reload = false;
 	double s_driftOfs[3] = { 0.0, 0.0, 0.0 }; // m: how far the clouds have drifted
+	double s_evolveDist = 0.0; // m: how far Evolve's coverage field has slid (EvolveSpeed * time)
 	LARGE_INTEGER s_lastTime = {};
 
 	ComPtr<ID3D11ShaderResourceView> s_baseSRV, s_detailSRV, s_blueNoiseSRV;
@@ -179,6 +188,9 @@ namespace
 		s.detailSize = max(0.1f, GetFloat(lines, region, "DetailSize", def.detailSize));
 		s.range      = max(10.0f, GetFloat(lines, region, "Range", def.range));
 		GetVec3(lines, region, "Drift", s.drift);
+		s.evolve      = min(max(GetFloat(lines, region, "Evolve", def.evolve), 0.0f), 0.5f);
+		s.evolveSpeed = max(0.0f, GetFloat(lines, region, "EvolveSpeed", def.evolveSpeed));
+		s.evolveSize  = max(10.0f, GetFloat(lines, region, "EvolveSize", def.evolveSize));
 		s.steps      = min(max(GetFloat(lines, region, "Steps", def.steps), 4.0f), 128.0f);
 		s.lightSteps = min(max(GetFloat(lines, region, "LightSteps", def.lightSteps), 0.0f), 8.0f);
 		// 1, 2 or 4 (the nearest one below)
@@ -232,6 +244,7 @@ namespace
 		for (int i = 0; i < MAX_MISSION_REGIONS; i++)
 			s_regions[i] = CloudRegionSettings();
 		s_driftOfs[0] = s_driftOfs[1] = s_driftOfs[2] = 0.0;
+		s_evolveDist = 0.0;
 
 		if (xwaMissionFileName == nullptr || xwaMissionFileName[0] == 0)
 			return;
@@ -565,6 +578,7 @@ bool UpdateClouds(int region)
 		return false;
 	for (int i = 0; i < 3; i++)
 		s_driftOfs[i] += s_regions[region].drift[i] * dt;
+	s_evolveDist += s_regions[region].evolveSpeed * dt;
 	return true;
 }
 
@@ -587,6 +601,33 @@ void FillCloudsCB(CloudsCBuffer& cb, int region, const int camPos[3], const Clou
 	}
 	cb.baseInvTile = (float)(1.0 / baseTile);
 	cb.detailInvTile = (float)(1.0 / detailTile);
+
+	// Evolve: the coverage goes up or down by the base noise, sampled twice at a large scale
+	// (EvolveSize) where the clouds are, each copy sliding slowly in its own direction. The clouds
+	// stay put and change shape; two directions keep the changes from sweeping one way.
+	cb.evolve = s.evolve;
+	if (s.evolve > 0.0f)
+	{
+		const double evolveTile = (double)BASE_CELLS * s.evolveSize;
+		// Two unrelated directions, and a fixed offset so the two copies never line up
+		static const double dir1[3] = { 0.80, 0.48, 0.36 }, dir2[3] = { -0.32, 0.64, -0.70 };
+		static const double start2[3] = { 0.37, 0.71, 0.13 };
+		for (int i = 0; i < 3; i++)
+		{
+			const double p = (camPos[i] / 40.96 - s_driftOfs[i]) / evolveTile;
+			const double o1 = p + dir1[i] * s_evolveDist / evolveTile;
+			const double o2 = p + dir2[i] * s_evolveDist / evolveTile + start2[i];
+			cb.evolveOrigin1[i] = (float)(o1 - floor(o1));
+			cb.evolveOrigin2[i] = (float)(o2 - floor(o2));
+		}
+		cb.evolveInvTile = (float)(1.0 / evolveTile);
+	}
+	else
+	{
+		cb.evolveOrigin1[0] = cb.evolveOrigin1[1] = cb.evolveOrigin1[2] = 0.0f;
+		cb.evolveOrigin2[0] = cb.evolveOrigin2[1] = cb.evolveOrigin2[2] = 0.0f;
+		cb.evolveInvTile = 0.0f;
+	}
 	cb.cloudSteps = s.steps;
 	cb.marchScale = (float)s.downsample;
 	cb.marchOffset[0] = cb.marchOffset[1] = 0.0f;

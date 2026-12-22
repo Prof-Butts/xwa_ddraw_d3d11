@@ -8,6 +8,7 @@
 #include "SharedMem.h"
 #include <map>
 #include <rtcore.h> //Embree
+#include "HDRCubeMap.h"
 
 #define MOVE_LIGHTS_KEY_SET      1
 #define CHANGE_FOV_KEY_SET       2 // Default
@@ -591,6 +592,16 @@ struct CubeMapData
 	// and its prefiltered reflections. 1 is off.
 	float allRegionsIllumBoost = 1.0f;
 	float regionIllumBoost[MAX_MISSION_REGIONS] = { 1, 1, 1, 1 };
+	// AllRegionsHDRExposure, RegionNHDRExposure (mission .ini): for HDR cubemaps (six .hdr
+	// faces), multiplies the sky before it's clamped to 1 in the cached JPGs that are displayed.
+	// It doesn't change the lighting. See HDRCubeMap.h.
+	float allRegionsHDRExposure = 1.0f;
+	float regionHDRExposure[MAX_MISSION_REGIONS] = { 1, 1, 1, 1 };
+	// True when the cubemap is an HDR one; then its HDRInfo has its sun and its sky's light
+	bool allRegionsHDR = false;
+	bool regionHDR[MAX_MISSION_REGIONS] = { false, false, false, false };
+	HDRCubeMapInfo allRegionsHDRInfo;
+	HDRCubeMapInfo regionHDRInfo[MAX_MISSION_REGIONS];
 	// The GGX-prefiltered versions of the cubemaps, for the reflections of the new PBR shading
 	// (pbr_cubemap_prefilter). See PrefilterCubeMap().
 	ID3D11Texture2D* allRegionsPrefTex = nullptr;

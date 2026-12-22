@@ -51,6 +51,7 @@ Backdrops messages look like:
 #include "DirectSBSRenderer.h"
 #include "XwaTextureData.h"
 #include "Clouds.h"
+#include "HDRCubeMap.h"
 
 #include <DDSTextureLoader.h>
 #include <WICTextureLoader.h>
@@ -2606,6 +2607,9 @@ static bool PrefilterCubeMap(ID3D11Device* device, ID3D11DeviceContext* context,
 /// cubemap's spherical-harmonic irradiance (see ComputeCubeMapSH()), and when prefTex and
 /// prefSRV aren't null, its GGX-prefiltered version (see PrefilterCubeMap()). illumBoost
 /// applies to both.
+/// When path has six .hdr faces, the faces come from its cache of JPGs, made from the .hdr
+/// files with hdrExposure (see HDRCubeMap.h); then *bHDR_out is true and *hdrInfo_out has the
+/// sun and the sky's light.
 /// </summary>
 bool LoadCubeMap(const std::string path,
 	const float mipResolution, float* texResolution,
@@ -2615,10 +2619,15 @@ bool LoadCubeMap(const std::string path,
 	float (*sh_out)[4] = nullptr,
 	float illumBoost = 1.0f,
 	ID3D11Texture2D** prefTex = nullptr,
-	ID3D11ShaderResourceView** prefSRV = nullptr)
+	ID3D11ShaderResourceView** prefSRV = nullptr,
+	float hdrExposure = 1.0f,
+	bool* bHDR_out = nullptr,
+	HDRCubeMapInfo* hdrInfo_out = nullptr)
 {
 	if (sh_out != nullptr)
 		sh_out[0][3] = 0.0f;
+	if (bHDR_out != nullptr)
+		*bHDR_out = false;
 	// The previous prefiltered cubemap is released first, so a failure doesn't leave it in use
 	if (prefSRV != nullptr && *prefSRV != nullptr) { (*prefSRV)->Release(); *prefSRV = nullptr; }
 	if (prefTex != nullptr && *prefTex != nullptr) { (*prefTex)->Release(); *prefTex = nullptr; }
@@ -2632,7 +2641,21 @@ bool LoadCubeMap(const std::string path,
 	if (path.size() == 0)
 		return false;
 
-	std::vector<std::wstring> fileNames = ListFiles(path.c_str());
+	// An HDR cubemap: what's displayed comes from its cache of JPGs
+	std::string facesPath = path;
+	if (IsHDRCubeMapFolder(path))
+	{
+		std::string lightDDSPath;
+		HDRCubeMapInfo info;
+		if (!PrepareHDRCubeMap(path, hdrExposure, facesPath, lightDDSPath, info))
+			return false;
+		if (bHDR_out != nullptr)
+			*bHDR_out = true;
+		if (hdrInfo_out != nullptr)
+			*hdrInfo_out = info;
+	}
+
+	std::vector<std::wstring> fileNames = ListFiles(facesPath.c_str());
 	const bool cubeMapComplete = (fileNames.size() == 6);
 	if (!cubeMapComplete)
 		return false;
@@ -2815,6 +2838,8 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 
 	// Multiplies the brightest parts of the sky for the lighting of the new PBR shading (1: off)
 	g_CubeMaps.allRegionsIllumBoost = max(0.0f, GetFileKeyValueFloat(lines, "AllRegionsIllumBoost", 1.0f));
+	// HDR cubemaps: the exposure of the sky that's displayed
+	g_CubeMaps.allRegionsHDRExposure = max(0.0f, GetFileKeyValueFloat(lines, "AllRegionsHDRExposure", 1.0f));
 
 	g_CubeMaps.allRegionsMipRes = GetFileKeyValueFloat(lines, "AllRegionsReflectionRes", 8.0f);
 	g_CubeMaps.allRegionsDiffuseMipLevel = FindMipLevel(g_CubeMaps.allRegionsTexRes, g_CubeMaps.allRegionsMipRes);
@@ -2843,6 +2868,7 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 		"Region0OverlayRotationZ", "Region1OverlayRotationZ", "Region2OverlayRotationZ", "Region3OverlayRotationZ" };
 	char* regionMipRes[MAX_MISSION_REGIONS] = { "Region0ReflectionRes", "Region1ReflectionRes", "Region2ReflectionRes", "Region3ReflectionRes" };
 	char* regionIllumBoost[MAX_MISSION_REGIONS] = { "Region0IllumBoost", "Region1IllumBoost", "Region2IllumBoost", "Region3IllumBoost" };
+	char* regionHDRExposure[MAX_MISSION_REGIONS] = { "Region0HDRExposure", "Region1HDRExposure", "Region2HDRExposure", "Region3HDRExposure" };
 	for (int i = 0; i < MAX_MISSION_REGIONS; i++)
 	{
 		g_CubeMaps.regionSpecular[i]   = GetFileKeyValueFloat(lines, regionSpecNames[i], 0.70f);
@@ -2864,6 +2890,7 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 		g_CubeMaps.regionMipRes[i] = GetFileKeyValueFloat(lines, regionMipRes[i], 16.0f);
 		// Defaults to the boost of all the regions
 		g_CubeMaps.regionIllumBoost[i] = max(0.0f, GetFileKeyValueFloat(lines, regionIllumBoost[i], g_CubeMaps.allRegionsIllumBoost));
+		g_CubeMaps.regionHDRExposure[i] = max(0.0f, GetFileKeyValueFloat(lines, regionHDRExposure[i], g_CubeMaps.allRegionsHDRExposure));
 		g_CubeMaps.regionDiffuseMipLevel[i] = FindMipLevel(g_CubeMaps.regionTexRes[i], g_CubeMaps.regionMipRes[i]);
 	}
 }
@@ -2911,11 +2938,13 @@ void LoadMissionCubeMaps()
 		// Disable all cubemaps as soon as a new mission is loaded.
 		// We'll re-enable them if we find the relevant settings in the .ini file.
 		g_CubeMaps.bRenderAllRegions = false;
+		g_CubeMaps.allRegionsHDR = false;
 		for (int i = 0; i < MAX_MISSION_REGIONS; i++)
 		{
 			g_CubeMaps.bRenderInThisRegion[i]      = false;
 			g_CubeMaps.bRenderIllumInThisRegion[i] = false;
 			g_CubeMaps.bRenderOvrInThisRegion[i]   = false;
+			g_CubeMaps.regionHDR[i]                = false;
 		}
 
 		std::string mission = xwaMissionFileName;
@@ -2978,7 +3007,8 @@ void LoadMissionCubeMaps()
 				g_CubeMaps.allRegionsMipRes, &g_CubeMaps.allRegionsTexRes,
 				&allRegionsCubeTexture, &g_CubeMaps.allRegionsSRV, &g_CubeMaps.allRegionsDiffuseMipLevel,
 				g_CubeMaps.allRegionsSH, g_CubeMaps.allRegionsIllumBoost,
-				&g_CubeMaps.allRegionsPrefTex, &g_CubeMaps.allRegionsPrefSRV);
+				&g_CubeMaps.allRegionsPrefTex, &g_CubeMaps.allRegionsPrefSRV,
+				g_CubeMaps.allRegionsHDRExposure, &g_CubeMaps.allRegionsHDR, &g_CubeMaps.allRegionsHDRInfo);
 
 		if (allRegionsIllumPath.size() > 0)
 			g_CubeMaps.bAllRegionsIllum = LoadCubeMap(allRegionsIllumPath,
@@ -2998,7 +3028,8 @@ void LoadMissionCubeMaps()
 					g_CubeMaps.regionMipRes[i], &(g_CubeMaps.regionTexRes[i]),
 					&cubeTextures[i], &g_CubeMaps.regionSRV[i], &g_CubeMaps.regionDiffuseMipLevel[i],
 					g_CubeMaps.regionSH[i], g_CubeMaps.regionIllumBoost[i],
-					&g_CubeMaps.regionPrefTex[i], &g_CubeMaps.regionPrefSRV[i]);
+					&g_CubeMaps.regionPrefTex[i], &g_CubeMaps.regionPrefSRV[i],
+					g_CubeMaps.regionHDRExposure[i], &g_CubeMaps.regionHDR[i], &g_CubeMaps.regionHDRInfo[i]);
 
 			if (regionIllumPath[i].size() > 0)
 				g_CubeMaps.bRenderIllumInThisRegion[i] = LoadCubeMap(regionIllumPath[i],

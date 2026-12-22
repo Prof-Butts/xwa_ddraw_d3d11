@@ -1,0 +1,1008 @@
+/*
+ * HDR cubemaps: the .hdr faces are converted into a cache of JPGs (what's displayed), a small
+ * float cubemap and a text file (the lighting). See HDRCubeMap.h.
+ *
+ * The conversion reads each .hdr file twice, one scanline at a time, so it never holds a whole
+ * face in memory (the process is 32-bit, and a 4096x4096 face is 200 MB as floats):
+ *   1. The average of each block of texels (256x256 blocks per face) and its brightest texel. The
+ *      sun, the sky without it and its SH come from these blocks.
+ *   2. The JPGs, and the size of the sun's disk at full resolution.
+ * The six faces are converted in parallel.
+ */
+#ifndef NOMINMAX
+#define NOMINMAX // std::min and std::max, not the macros
+#endif
+#include <windows.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+#include <DirectXMath.h>
+#include <DirectXPackedVector.h>
+#include <sys/stat.h>
+#include <cstdio>
+#include <cstdint>
+#include <cmath>
+#include <cstring>
+#include <string>
+#include <vector>
+#include <thread>
+#include <chrono>
+#include <filesystem>
+#include <algorithm>
+#include "HDRCubeMap.h"
+
+void log_debug(const char* format, ...);
+
+namespace fs = std::filesystem;
+using Microsoft::WRL::ComPtr;
+
+namespace
+{
+	// Bump it when the cache's contents change: the caches made by older versions are rebuilt
+	constexpr int CACHE_VERSION = 1;
+	// The lighting's resolution per face: the blocks of pass 1, the SH and light.dds (the
+	// prefilter works at 256 at most)
+	constexpr int LIGHT_SIZE = 256;
+	// The JPGs' largest size per face
+	constexpr int MAX_SKY_SIZE = 4096;
+	// The sun: the blocks within SUN_MAX_ANGLE of the brightest one that are at least SUN_THRESHOLD
+	// as bright. It's only a sun if it has at least SUN_MIN_FRACTION of the sky's light.
+	constexpr double SUN_MAX_ANGLE = 10.0; // deg
+	constexpr double SUN_THRESHOLD = 0.05;
+	constexpr double SUN_MIN_FRACTION = 0.05;
+	// The sun's disk: its full-resolution texels above this fraction of its peak
+	constexpr double SUN_DISK_THRESHOLD = 0.5;
+	constexpr double PI = 3.14159265358979323846;
+
+	const char* FACE_NAMES[6] = { "Right", "Left", "Top", "Bottom", "Front", "Back" };
+
+	using Clock = std::chrono::steady_clock;
+	double Seconds(Clock::time_point t0) { return std::chrono::duration<double>(Clock::now() - t0).count(); }
+
+	inline float Luminance(const float* c) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; }
+	inline double Luminance(const double* c) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
+
+	// The direction of the point (u, v) (-1..1) of a face, not normalized: the D3D cubemap
+	// convention, as in ComputeCubeMapSH()
+	inline void FaceDir(int face, double u, double v, double d[3])
+	{
+		switch (face)
+		{
+		case 0:  d[0] =  1; d[1] = -v; d[2] = -u; break;
+		case 1:  d[0] = -1; d[1] = -v; d[2] =  u; break;
+		case 2:  d[0] =  u; d[1] =  1; d[2] =  v; break;
+		case 3:  d[0] =  u; d[1] = -1; d[2] = -v; break;
+		case 4:  d[0] =  u; d[1] = -v; d[2] =  1; break;
+		default: d[0] = -u; d[1] = -v; d[2] = -1; break;
+		}
+	}
+
+	std::wstring Widen(const std::string& s)
+	{
+		const int n = MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, nullptr, 0);
+		std::wstring w(n > 0 ? n - 1 : 0, L'\0');
+		if (n > 1)
+			MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, &w[0], n);
+		return w;
+	}
+
+	// Buffered reads, so a file isn't loaded whole
+	class FileReader
+	{
+	public:
+		~FileReader() { if (m_file != nullptr) fclose(m_file); }
+
+		bool Open(const std::string& path)
+		{
+			if (fopen_s(&m_file, path.c_str(), "rb") != 0)
+			{
+				m_file = nullptr;
+				return false;
+			}
+			m_buf.resize(1 << 20);
+			return true;
+		}
+
+		// The next byte, -1 at the end of the file
+		int Get()
+		{
+			if (m_pos == m_len && !Fill())
+				return -1;
+			return m_buf[m_pos++];
+		}
+
+		bool Read(uint8_t* dst, size_t n)
+		{
+			while (n > 0)
+			{
+				if (m_pos == m_len && !Fill())
+					return false;
+				const size_t k = std::min(n, m_len - m_pos);
+				memcpy(dst, &m_buf[m_pos], k);
+				m_pos += k;
+				dst += k;
+				n -= k;
+			}
+			return true;
+		}
+
+		// A line without its '\n'
+		bool ReadLine(std::string& line)
+		{
+			line.clear();
+			for (;;)
+			{
+				const int c = Get();
+				if (c < 0)
+					return !line.empty();
+				if (c == '\n')
+					return true;
+				if (line.size() >= 4096)
+					return false;
+				line.push_back((char)c);
+			}
+		}
+
+	private:
+		bool Fill()
+		{
+			m_pos = 0;
+			m_len = m_file != nullptr ? fread(m_buf.data(), 1, m_buf.size(), m_file) : 0;
+			return m_len > 0;
+		}
+
+		FILE* m_file = nullptr;
+		std::vector<uint8_t> m_buf;
+		size_t m_pos = 0, m_len = 0;
+	};
+
+	// Reads a Radiance .hdr file (RGBE), one scanline at a time
+	class HDRReader
+	{
+	public:
+		int width = 0, height = 0;
+		std::string error;
+
+		bool Open(const std::string& path)
+		{
+			if (!m_reader.Open(path))
+				return Fail("can't open the file");
+			std::string line;
+			if (!m_reader.ReadLine(line) || line.compare(0, 2, "#?") != 0)
+				return Fail("not a Radiance .hdr file");
+			// The header ends with an empty line
+			for (;;)
+			{
+				if (!m_reader.ReadLine(line))
+					return Fail("the header has no end");
+				if (!line.empty() && line.back() == '\r')
+					line.pop_back();
+				if (line.empty())
+					break;
+				if (line.compare(0, 7, "FORMAT=") == 0 && line.find("32-bit_rle_rgbe") == std::string::npos)
+					return Fail("only the RGBE format is supported (not XYZE)");
+			}
+			if (!m_reader.ReadLine(line) || sscanf_s(line.c_str(), "-Y %d +X %d", &height, &width) != 2 ||
+				width <= 0 || height <= 0)
+				return Fail("only the standard orientation is supported (-Y height +X width)");
+
+			m_planes.resize((size_t)width * 4);
+			for (int e = 0; e < 256; e++)
+				m_scale[e] = e == 0 ? 0.0f : (float)ldexp(1.0, e - 136);
+			return true;
+		}
+
+		// The next scanline, as linear RGB floats (width * 3)
+		bool ReadScanline(float* rgb)
+		{
+			if (!ReadRGBE())
+				return false;
+			const uint8_t* r = &m_planes[0];
+			const uint8_t* g = r + width;
+			const uint8_t* b = g + width;
+			const uint8_t* e = b + width;
+			for (int x = 0; x < width; x++)
+			{
+				const float f = m_scale[e[x]];
+				rgb[3 * x + 0] = r[x] * f;
+				rgb[3 * x + 1] = g[x] * f;
+				rgb[3 * x + 2] = b[x] * f;
+			}
+			return true;
+		}
+
+	private:
+		bool Fail(const char* msg)
+		{
+			if (error.empty())
+				error = msg;
+			return false;
+		}
+
+		// Decodes a scanline into m_planes (R, G, B and E, one after the other)
+		bool ReadRGBE()
+		{
+			uint8_t h[4];
+			if (!m_reader.Read(h, 4))
+				return Fail("the file is cut short");
+			// The usual encoding: each channel run-length encoded on its own
+			if (width < 8 || width > 0x7FFF || h[0] != 2 || h[1] != 2 || (h[2] & 0x80) != 0)
+				return ReadOldRLE(h);
+			if (((h[2] << 8) | h[3]) != width)
+				return Fail("bad scanline");
+			for (int c = 0; c < 4; c++)
+			{
+				uint8_t* p = &m_planes[(size_t)c * width];
+				int x = 0;
+				while (x < width)
+				{
+					int n = m_reader.Get();
+					if (n < 0)
+						return Fail("the file is cut short");
+					if (n > 128)
+					{
+						n -= 128;
+						const int v = m_reader.Get();
+						if (v < 0 || x + n > width)
+							return Fail("bad run");
+						memset(p + x, v, n);
+					}
+					else if (n == 0 || x + n > width || !m_reader.Read(p + x, n))
+						return Fail("bad run");
+					x += n;
+				}
+			}
+			return true;
+		}
+
+		// Flat pixels, or the old encoding where (1, 1, 1, n) repeats the previous pixel.
+		// first: the scanline's first pixel, already read
+		bool ReadOldRLE(const uint8_t first[4])
+		{
+			uint8_t px[4] = { first[0], first[1], first[2], first[3] };
+			uint8_t prev[4] = { 0, 0, 0, 0 };
+			bool bHavePixel = true;
+			int x = 0, shift = 0;
+			while (x < width)
+			{
+				if (!bHavePixel && !m_reader.Read(px, 4))
+					return Fail("the file is cut short");
+				bHavePixel = false;
+				if (px[0] == 1 && px[1] == 1 && px[2] == 1)
+				{
+					const int n = px[3] << shift;
+					if (x == 0 || shift > 16 || x + n > width)
+						return Fail("bad run");
+					for (int i = 0; i < n; i++)
+						Store(x++, prev);
+					shift += 8;
+				}
+				else
+				{
+					Store(x++, px);
+					memcpy(prev, px, 4);
+					shift = 0;
+				}
+			}
+			return true;
+		}
+
+		void Store(int x, const uint8_t px[4])
+		{
+			for (int c = 0; c < 4; c++)
+				m_planes[(size_t)c * width + x] = px[c];
+		}
+
+		FileReader m_reader;
+		std::vector<uint8_t> m_planes;
+		float m_scale[256] = {};
+	};
+
+	// The six .hdr faces in path, in the cubemap's order: the digit before the extension, as in
+	// ListFiles()
+	bool ListHDRFaces(const std::string& path, std::string faces[6])
+	{
+		std::error_code ec;
+		if (!fs::is_directory(path, ec))
+			return false;
+		int found = 0;
+		for (fs::directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec))
+		{
+			if (!it->is_regular_file(ec))
+				continue;
+			const std::string name = it->path().filename().string();
+			const size_t dot = name.find_last_of('.');
+			if (dot == std::string::npos || dot == 0 || _stricmp(name.c_str() + dot, ".hdr") != 0)
+				continue;
+			const int key = name[dot - 1] - '0';
+			if (key < 0 || key > 5 || !faces[key].empty())
+				return false;
+			faces[key] = path + "\\" + name;
+			found++;
+		}
+		return found == 6;
+	}
+
+	// ---------------------------------------------------------------------------------------
+	// Pass 1: the blocks
+	// ---------------------------------------------------------------------------------------
+
+	struct FaceBlocks
+	{
+		int size = 0;             // The face's resolution
+		int blocks = 0;           // Blocks per side: min(LIGHT_SIZE, size)
+		std::vector<float> rgb;   // blocks^2 * 3: each block's average
+		std::vector<float> peak;  // blocks^2: each block's brightest texel (luminance)
+		std::string error;
+	};
+
+	void ReadFaceBlocks(const std::string& file, FaceBlocks& out)
+	{
+		HDRReader hdr;
+		if (!hdr.Open(file))
+		{
+			out.error = hdr.error;
+			return;
+		}
+		if (hdr.width != hdr.height)
+		{
+			out.error = "the face isn't square";
+			return;
+		}
+		const int size = hdr.width;
+		const int L = std::min(LIGHT_SIZE, size);
+		out.size = size;
+		out.blocks = L;
+		out.rgb.assign((size_t)L * L * 3, 0.0f);
+		out.peak.assign((size_t)L * L, 0.0f);
+
+		std::vector<float> line((size_t)size * 3);
+		std::vector<double> acc((size_t)L * 3, 0.0);
+		std::vector<int> blockOf(size), colCount(L, 0);
+		for (int x = 0; x < size; x++)
+		{
+			blockOf[x] = (int)((int64_t)x * L / size);
+			colCount[blockOf[x]]++;
+		}
+
+		int rows = 0, by = 0;
+		for (int y = 0; y < size; y++)
+		{
+			if (!hdr.ReadScanline(line.data()))
+			{
+				out.error = hdr.error;
+				return;
+			}
+			float* peakRow = &out.peak[(size_t)by * L];
+			for (int x = 0; x < size; x++)
+			{
+				const float* c = &line[3 * (size_t)x];
+				const int bx = blockOf[x];
+				acc[3 * bx + 0] += c[0];
+				acc[3 * bx + 1] += c[1];
+				acc[3 * bx + 2] += c[2];
+				peakRow[bx] = std::max(peakRow[bx], Luminance(c));
+			}
+			rows++;
+			const int nextBy = (int)((int64_t)(y + 1) * L / size);
+			if (y + 1 == size || nextBy != by)
+			{
+				for (int bx = 0; bx < L; bx++)
+				{
+					const double n = (double)rows * colCount[bx];
+					for (int c = 0; c < 3; c++)
+						out.rgb[((size_t)by * L + bx) * 3 + c] = (float)(acc[3 * bx + c] / n);
+				}
+				std::fill(acc.begin(), acc.end(), 0.0);
+				rows = 0;
+				by = nextBy;
+			}
+		}
+	}
+
+	// ---------------------------------------------------------------------------------------
+	// The sun, the sky without it and the SH, from the blocks
+	// ---------------------------------------------------------------------------------------
+
+	struct SunSearch
+	{
+		double dir[3] = { 0, 0, 0 };   // Where to look for the sun's disk in pass 2
+		double cutoffCos = 2.0;        // Only the texels this close to dir (2: none)
+		float diskThreshold = 0.0f;    // Luminance
+	};
+
+	void AnalyzeBlocks(const FaceBlocks faces[6], std::vector<float> sky[6], HDRCubeMapInfo& info, SunSearch& search)
+	{
+		const int L = faces[0].blocks;
+		const size_t N = (size_t)L * L;
+
+		// The direction and solid angle of each block
+		std::vector<float> dirs(6 * N * 3), w(6 * N);
+		double wSum = 0;
+		for (int f = 0; f < 6; f++)
+			for (int j = 0; j < L; j++)
+				for (int i = 0; i < L; i++)
+				{
+					double d[3];
+					FaceDir(f, 2.0 * (i + 0.5) / L - 1.0, 2.0 * (j + 0.5) / L - 1.0, d);
+					const double len2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+					const double len = sqrt(len2);
+					const size_t k = f * N + (size_t)j * L + i;
+					for (int c = 0; c < 3; c++)
+						dirs[3 * k + c] = (float)(d[c] / len);
+					w[k] = (float)(1.0 / (len2 * len));
+					wSum += w[k];
+				}
+		// The weights add up to the whole sphere, 4 PI
+		const double wNorm = 4.0 * PI / wSum;
+		for (float& x : w)
+			x = (float)(x * wNorm);
+
+		for (int f = 0; f < 6; f++)
+			sky[f] = faces[f].rgb;
+
+		// The brightest block, and all the light
+		size_t peakK = 0;
+		float peakLum = -1.0f, peakFull = 0.0f;
+		double total = 0;
+		for (int f = 0; f < 6; f++)
+			for (size_t n = 0; n < N; n++)
+			{
+				const float lum = Luminance(&faces[f].rgb[3 * n]);
+				total += (double)lum * w[f * N + n];
+				if (lum > peakLum)
+				{
+					peakLum = lum;
+					peakK = f * N + n;
+				}
+				peakFull = std::max(peakFull, faces[f].peak[n]);
+			}
+		const float* peakDir = &dirs[3 * peakK];
+
+		// The sun's blocks
+		const double maxCos = cos(SUN_MAX_ANGLE * PI / 180.0);
+		std::vector<uint8_t> isSun(6 * N, 0);
+		double minCos = 1.0;
+		for (size_t k = 0; k < 6 * N; k++)
+		{
+			const double cosA = dirs[3 * k] * peakDir[0] + dirs[3 * k + 1] * peakDir[1] + dirs[3 * k + 2] * peakDir[2];
+			if (cosA >= maxCos && Luminance(&faces[k / N].rgb[3 * (k % N)]) >= SUN_THRESHOLD * peakLum)
+			{
+				isSun[k] = 1;
+				minCos = std::min(minCos, cosA);
+			}
+		}
+
+		// The sky behind the sun: the average of a ring of blocks around it
+		const double texelAngle = (PI / 2.0) / L;
+		const double sunAngle = acos(std::min(1.0, minCos));
+		const double ringCos = cos(std::min(PI, sunAngle + 3.0 * texelAngle));
+		double ring[3] = { 0, 0, 0 }, ringW = 0;
+		for (size_t k = 0; k < 6 * N; k++)
+		{
+			if (isSun[k])
+				continue;
+			const double cosA = dirs[3 * k] * peakDir[0] + dirs[3 * k + 1] * peakDir[1] + dirs[3 * k + 2] * peakDir[2];
+			if (cosA < ringCos)
+				continue;
+			const float* c = &faces[k / N].rgb[3 * (k % N)];
+			for (int i = 0; i < 3; i++)
+				ring[i] += c[i] * w[k];
+			ringW += w[k];
+		}
+		if (ringW > 0)
+			for (int i = 0; i < 3; i++)
+				ring[i] /= ringW;
+
+		// The sun: what its blocks have above the sky behind it
+		double sunColor[3] = { 0, 0, 0 }, sunDir[3] = { 0, 0, 0 };
+		for (size_t k = 0; k < 6 * N; k++)
+		{
+			if (!isSun[k])
+				continue;
+			const float* c = &faces[k / N].rgb[3 * (k % N)];
+			double excess[3];
+			for (int i = 0; i < 3; i++)
+			{
+				excess[i] = std::max(0.0, c[i] - ring[i]);
+				sunColor[i] += excess[i] * w[k];
+			}
+			const double lum = Luminance(excess) * w[k];
+			for (int i = 0; i < 3; i++)
+				sunDir[i] += lum * dirs[3 * k + i];
+		}
+		const double sunEnergy = Luminance(sunColor);
+		const double dirLen = sqrt(sunDir[0] * sunDir[0] + sunDir[1] * sunDir[1] + sunDir[2] * sunDir[2]);
+		info.sunEnergyFraction = total > 0 ? (float)(sunEnergy / total) : 0.0f;
+		info.bHasSun = info.sunEnergyFraction >= SUN_MIN_FRACTION && dirLen > 0;
+
+		if (info.bHasSun)
+		{
+			for (int i = 0; i < 3; i++)
+			{
+				info.sunDir[i] = (float)(sunDir[i] / dirLen);
+				info.sunColor[i] = (float)sunColor[i];
+			}
+			// The sun's blocks get the sky behind it
+			for (size_t k = 0; k < 6 * N; k++)
+				if (isSun[k])
+					for (int i = 0; i < 3; i++)
+						sky[k / N][3 * (k % N) + i] = (float)ring[i];
+
+			for (int i = 0; i < 3; i++)
+				search.dir[i] = info.sunDir[i];
+			search.cutoffCos = cos(std::min(PI, sunAngle + texelAngle));
+			search.diskThreshold = (float)(SUN_DISK_THRESHOLD * peakFull);
+		}
+
+		// The SH of the sky without the sun, like ComputeCubeMapSH(): band factors of the cosine
+		// lobe, divided by PI
+		const double band[9] = { 1.0, 2.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 0.25, 0.25, 0.25, 0.25, 0.25 };
+		double acc[9][3] = {};
+		for (size_t k = 0; k < 6 * N; k++)
+		{
+			const double x = dirs[3 * k], y = dirs[3 * k + 1], z = dirs[3 * k + 2];
+			const double Y[9] = {
+				0.282095,
+				0.488603 * y, 0.488603 * z, 0.488603 * x,
+				1.092548 * x * y, 1.092548 * y * z, 0.315392 * (3.0 * z * z - 1.0),
+				1.092548 * x * z, 0.546274 * (x * x - y * y),
+			};
+			const float* c = &sky[k / N][3 * (k % N)];
+			for (int b = 0; b < 9; b++)
+				for (int i = 0; i < 3; i++)
+					acc[b][i] += c[i] * Y[b] * w[k];
+		}
+		for (int b = 0; b < 9; b++)
+			for (int i = 0; i < 3; i++)
+				info.skySH[b][i] = (float)(acc[b][i] * band[b]);
+
+		log_debug("[DBG] [PROF] [HDR] Peak block %0.1f (texel %0.1f), all the light %0.4f (lum * sr), sun %0.1f%% (min %0.0f%%), %d deg wide, sky behind it %0.4f, %0.4f, %0.4f",
+			peakLum, peakFull, total, 100.0 * info.sunEnergyFraction, 100.0 * SUN_MIN_FRACTION,
+			(int)(2.0 * sunAngle * 180.0 / PI + 0.5), ring[0], ring[1], ring[2]);
+	}
+
+	// ---------------------------------------------------------------------------------------
+	// Pass 2: the JPGs and the sun's disk
+	// ---------------------------------------------------------------------------------------
+
+	bool WriteSkyFace(IWICImagingFactory* factory, const std::string& file, int face, const std::string& jpgPath,
+		float exposure, const SunSearch& search, double& sunSolidAngle, std::string& error)
+	{
+		sunSolidAngle = 0;
+		HDRReader hdr;
+		if (!hdr.Open(file))
+		{
+			error = hdr.error;
+			return false;
+		}
+		const int size = hdr.width;
+		int k = 1;
+		while (size / k > MAX_SKY_SIZE && size % (2 * k) == 0)
+			k *= 2;
+		const int jpgSize = size / k;
+
+		// Linear 0..1 to sRGB 0..255 (made once: the initialization of a static is thread-safe)
+		static const std::vector<uint8_t> s_toSRGB = []()
+		{
+			std::vector<uint8_t> lut(4096);
+			for (int i = 0; i < 4096; i++)
+			{
+				const double c = i / 4095.0;
+				const double s = c <= 0.0031308 ? 12.92 * c : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+				lut[i] = (uint8_t)std::min(255.0, s * 255.0 + 0.5);
+			}
+			return lut;
+		}();
+
+		ComPtr<IWICStream> stream;
+		ComPtr<IWICBitmapEncoder> encoder;
+		ComPtr<IWICBitmapFrameEncode> frame;
+		ComPtr<IPropertyBag2> props;
+		HRESULT hr = factory->CreateStream(&stream);
+		if (SUCCEEDED(hr)) hr = stream->InitializeFromFilename(Widen(jpgPath).c_str(), GENERIC_WRITE);
+		if (SUCCEEDED(hr)) hr = factory->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &encoder);
+		if (SUCCEEDED(hr)) hr = encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache);
+		if (SUCCEEDED(hr)) hr = encoder->CreateNewFrame(&frame, &props);
+		if (SUCCEEDED(hr))
+		{
+			PROPBAG2 option = {};
+			option.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
+			VARIANT value;
+			VariantInit(&value);
+			value.vt = VT_R4;
+			value.fltVal = 0.95f;
+			props->Write(1, &option, &value);
+			hr = frame->Initialize(props.Get());
+		}
+		if (SUCCEEDED(hr)) hr = frame->SetSize(jpgSize, jpgSize);
+		WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
+		if (SUCCEEDED(hr)) hr = frame->SetPixelFormat(&format);
+		if (SUCCEEDED(hr) && format != GUID_WICPixelFormat24bppBGR)
+			hr = E_FAIL;
+		if (FAILED(hr))
+		{
+			char msg[64];
+			sprintf_s(msg, "can't create the JPG: 0x%x", (unsigned)hr);
+			error = msg;
+			return false;
+		}
+
+		const bool bSun = search.cutoffCos <= 1.0;
+		const double texelSolidAngle = (2.0 / size) * (2.0 / size);
+		const UINT stride = jpgSize * 3;
+		const int BATCH = 32;
+		std::vector<float> line((size_t)size * 3);
+		std::vector<float> acc((size_t)jpgSize * 3, 0.0f);
+		std::vector<uint8_t> batch((size_t)stride * BATCH);
+		int batchRows = 0;
+		const float scale = exposure / (float)(k * k);
+		for (int y = 0; y < size; y++)
+		{
+			if (!hdr.ReadScanline(line.data()))
+			{
+				error = hdr.error;
+				return false;
+			}
+			for (int x = 0; x < size; x++)
+			{
+				const float* c = &line[3 * (size_t)x];
+				float* a = &acc[3 * (size_t)(x / k)];
+				a[0] += c[0];
+				a[1] += c[1];
+				a[2] += c[2];
+				// The sun's disk: its bright texels
+				if (bSun && Luminance(c) >= search.diskThreshold)
+				{
+					double d[3];
+					FaceDir(face, 2.0 * (x + 0.5) / size - 1.0, 2.0 * (y + 0.5) / size - 1.0, d);
+					const double len2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+					const double len = sqrt(len2);
+					if ((d[0] * search.dir[0] + d[1] * search.dir[1] + d[2] * search.dir[2]) / len >= search.cutoffCos)
+						sunSolidAngle += texelSolidAngle / (len2 * len);
+				}
+			}
+			if ((y + 1) % k != 0)
+				continue;
+
+			uint8_t* row = &batch[(size_t)batchRows * stride];
+			for (int x = 0; x < jpgSize; x++)
+			{
+				for (int c = 0; c < 3; c++)
+				{
+					const float v = std::min(1.0f, std::max(0.0f, acc[3 * x + c] * scale));
+					// BGR
+					row[3 * x + 2 - c] = s_toSRGB[(int)(v * 4095.0f + 0.5f)];
+				}
+			}
+			std::fill(acc.begin(), acc.end(), 0.0f);
+			batchRows++;
+			if (batchRows == BATCH || y + 1 == size)
+			{
+				hr = frame->WritePixels(batchRows, stride, stride * batchRows, batch.data());
+				if (FAILED(hr))
+					break;
+				batchRows = 0;
+			}
+		}
+		if (SUCCEEDED(hr)) hr = frame->Commit();
+		if (SUCCEEDED(hr)) hr = encoder->Commit();
+		if (FAILED(hr))
+		{
+			char msg[64];
+			sprintf_s(msg, "can't write the JPG: 0x%x", (unsigned)hr);
+			error = msg;
+			return false;
+		}
+		return true;
+	}
+
+	// ---------------------------------------------------------------------------------------
+	// light.dds and light.txt
+	// ---------------------------------------------------------------------------------------
+
+	// The sky without its sun as a cubemap: RGBA16F, with mips down to 1x1
+	bool WriteLightDDS(const std::string& path, const std::vector<float> sky[6], int L)
+	{
+		int levels = 1;
+		for (int s = L; s > 1 && s % 2 == 0; s /= 2)
+			levels++;
+
+		uint32_t header[31] = {};
+		header[0] = 124;                               // dwSize
+		header[1] = 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000; // CAPS, HEIGHT, WIDTH, PIXELFORMAT, MIPMAPCOUNT
+		header[2] = L;                                 // dwHeight
+		header[3] = L;                                 // dwWidth
+		header[6] = levels;                            // dwMipMapCount
+		header[18] = 32;                               // ddspf.dwSize
+		header[19] = 0x4;                              // DDPF_FOURCC
+		header[20] = MAKEFOURCC('D', 'X', '1', '0');
+		header[26] = 0x1000 | 0x8 | 0x400000;          // TEXTURE, COMPLEX, MIPMAP
+		header[27] = 0x200 | 0xFC00;                   // CUBEMAP, all the faces
+		const uint32_t dx10[5] = {
+			10,  // DXGI_FORMAT_R16G16B16A16_FLOAT
+			3,   // D3D10_RESOURCE_DIMENSION_TEXTURE2D
+			0x4, // D3D11_RESOURCE_MISC_TEXTURECUBE
+			1,   // One cube
+			0,
+		};
+
+		FILE* file = nullptr;
+		if (fopen_s(&file, path.c_str(), "wb") != 0 || file == nullptr)
+			return false;
+		const uint32_t magic = MAKEFOURCC('D', 'D', 'S', ' ');
+		bool ok = fwrite(&magic, 4, 1, file) == 1 && fwrite(header, sizeof(header), 1, file) == 1 &&
+			fwrite(dx10, sizeof(dx10), 1, file) == 1;
+
+		std::vector<uint16_t> halves;
+		for (int f = 0; f < 6 && ok; f++)
+		{
+			std::vector<float> mip = sky[f];
+			int s = L;
+			for (int level = 0; level < levels && ok; level++)
+			{
+				halves.resize((size_t)s * s * 4);
+				for (size_t n = 0; n < (size_t)s * s; n++)
+				{
+					for (int c = 0; c < 3; c++)
+						halves[4 * n + c] = DirectX::PackedVector::XMConvertFloatToHalf(std::min(mip[3 * n + c], 65504.0f));
+					halves[4 * n + 3] = DirectX::PackedVector::XMConvertFloatToHalf(1.0f);
+				}
+				ok = fwrite(halves.data(), halves.size() * 2, 1, file) == 1;
+				if (level + 1 < levels)
+				{
+					// The next mip: the average of 2x2 texels
+					const int h = s / 2;
+					std::vector<float> next((size_t)h * h * 3);
+					for (int j = 0; j < h; j++)
+						for (int i = 0; i < h; i++)
+							for (int c = 0; c < 3; c++)
+								next[((size_t)j * h + i) * 3 + c] = 0.25f * (
+									mip[((size_t)(2 * j) * s + 2 * i) * 3 + c] + mip[((size_t)(2 * j) * s + 2 * i + 1) * 3 + c] +
+									mip[((size_t)(2 * j + 1) * s + 2 * i) * 3 + c] + mip[((size_t)(2 * j + 1) * s + 2 * i + 1) * 3 + c]);
+					mip.swap(next);
+					s = h;
+				}
+			}
+		}
+		ok = fclose(file) == 0 && ok;
+		return ok;
+	}
+
+	// What the cache was made from: when it changes, the cache is rebuilt
+	std::string MakeStamp(const std::string faces[6], float exposure)
+	{
+		char buf[96];
+		sprintf_s(buf, "v%d exposure %0.4f", CACHE_VERSION, exposure);
+		std::string stamp = buf;
+		for (int f = 0; f < 6; f++)
+		{
+			struct _stat64 st = {};
+			_stat64(faces[f].c_str(), &st);
+			sprintf_s(buf, " %lld:%lld", (long long)st.st_size, (long long)st.st_mtime);
+			stamp += buf;
+		}
+		return stamp;
+	}
+
+	bool WriteLightTxt(const std::string& path, const std::string& stamp, const HDRCubeMapInfo& info)
+	{
+		FILE* file = nullptr;
+		if (fopen_s(&file, path.c_str(), "wt") != 0 || file == nullptr)
+			return false;
+		fprintf(file, "; Made by ddraw.dll from the .hdr files of this cubemap. Delete the cache folder to rebuild it.\n");
+		fprintf(file, "stamp = %s\n", stamp.c_str());
+		fprintf(file, "has_sun = %d\n", info.bHasSun ? 1 : 0);
+		fprintf(file, "sun_dir = %0.9g, %0.9g, %0.9g\n", info.sunDir[0], info.sunDir[1], info.sunDir[2]);
+		fprintf(file, "sun_color = %0.9g, %0.9g, %0.9g\n", info.sunColor[0], info.sunColor[1], info.sunColor[2]);
+		fprintf(file, "sun_solid_angle = %0.9g\n", info.sunSolidAngle);
+		fprintf(file, "sun_energy_fraction = %0.9g\n", info.sunEnergyFraction);
+		for (int b = 0; b < 9; b++)
+			fprintf(file, "sky_sh%d = %0.9g, %0.9g, %0.9g\n", b, info.skySH[b][0], info.skySH[b][1], info.skySH[b][2]);
+		return fclose(file) == 0;
+	}
+
+	// Reads light.txt if its stamp matches and the rest of the cache is there
+	bool ReadCache(const std::string& cacheDir, const std::string& stamp, HDRCubeMapInfo& info)
+	{
+		std::error_code ec;
+		if (!fs::exists(cacheDir + "\\light.dds", ec))
+			return false;
+		for (int f = 0; f < 6; f++)
+			if (!fs::exists(cacheDir + "\\sky\\" + FACE_NAMES[f] + "." + std::to_string(f) + ".jpg", ec))
+				return false;
+
+		FILE* file = nullptr;
+		if (fopen_s(&file, (cacheDir + "\\light.txt").c_str(), "rt") != 0 || file == nullptr)
+			return false;
+		HDRCubeMapInfo r;
+		bool bStamp = false;
+		int found = 0;
+		char buf[1024];
+		while (fgets(buf, sizeof(buf), file))
+		{
+			std::string line = buf;
+			while (!line.empty() && (line.back() == '\n' || line.back() == '\r'))
+				line.pop_back();
+			const size_t eq = line.find(" = ");
+			if (line.empty() || line[0] == ';' || eq == std::string::npos)
+				continue;
+			const std::string key = line.substr(0, eq);
+			const char* value = line.c_str() + eq + 3;
+			int i = 0, sh = -1;
+			if (key == "stamp")
+				bStamp = stamp == value;
+			else if (key == "has_sun" && sscanf_s(value, "%d", &i) == 1)
+			{
+				r.bHasSun = i != 0;
+				found++;
+			}
+			else if (key == "sun_dir" && sscanf_s(value, "%f, %f, %f", &r.sunDir[0], &r.sunDir[1], &r.sunDir[2]) == 3)
+				found++;
+			else if (key == "sun_color" && sscanf_s(value, "%f, %f, %f", &r.sunColor[0], &r.sunColor[1], &r.sunColor[2]) == 3)
+				found++;
+			else if (key == "sun_solid_angle" && sscanf_s(value, "%f", &r.sunSolidAngle) == 1)
+				found++;
+			else if (key == "sun_energy_fraction" && sscanf_s(value, "%f", &r.sunEnergyFraction) == 1)
+				found++;
+			else if (sscanf_s(key.c_str(), "sky_sh%d", &sh) == 1 && sh >= 0 && sh < 9 &&
+				sscanf_s(value, "%f, %f, %f", &r.skySH[sh][0], &r.skySH[sh][1], &r.skySH[sh][2]) == 3)
+				found++;
+		}
+		fclose(file);
+		if (!bStamp || found != 14)
+			return false;
+		info = r;
+		return true;
+	}
+
+	bool BuildCache(const std::string faces[6], const std::string& cacheDir, const std::string& skyDir,
+		float exposure, const std::string& stamp, HDRCubeMapInfo& info)
+	{
+		const auto t0 = Clock::now();
+		std::error_code ec;
+		fs::create_directories(skyDir, ec);
+		// light.txt marks a finished cache: it goes first and comes back last. The sky folder
+		// must have only the six faces (LoadCubeMap() wants six files).
+		fs::remove(cacheDir + "\\light.txt", ec);
+		for (fs::directory_iterator it(skyDir, ec), end; !ec && it != end; it.increment(ec))
+		{
+			std::error_code ec2;
+			if (it->is_regular_file(ec2))
+				fs::remove(it->path(), ec2);
+		}
+
+		// Pass 1: the blocks, the six faces in parallel
+		FaceBlocks blocks[6];
+		{
+			std::vector<std::thread> threads;
+			for (int f = 0; f < 6; f++)
+				threads.emplace_back([&, f]()
+				{
+					try { ReadFaceBlocks(faces[f], blocks[f]); }
+					catch (...) { blocks[f].error = "out of memory"; }
+				});
+			for (auto& t : threads)
+				t.join();
+		}
+		for (int f = 0; f < 6; f++)
+		{
+			if (!blocks[f].error.empty())
+			{
+				log_debug("[DBG] [PROF] [HDR] ERROR: %s: %s", faces[f].c_str(), blocks[f].error.c_str());
+				return false;
+			}
+			if (blocks[f].size != blocks[0].size)
+			{
+				log_debug("[DBG] [PROF] [HDR] ERROR: the faces aren't all the same size (%d, %d)", blocks[0].size, blocks[f].size);
+				return false;
+			}
+		}
+		const double t1 = Seconds(t0);
+
+		std::vector<float> sky[6];
+		SunSearch search;
+		info = HDRCubeMapInfo();
+		AnalyzeBlocks(blocks, sky, info, search);
+		const int L = blocks[0].blocks;
+		const int size = blocks[0].size;
+		for (int f = 0; f < 6; f++)
+		{
+			blocks[f].rgb.clear();
+			blocks[f].rgb.shrink_to_fit();
+			blocks[f].peak.clear();
+			blocks[f].peak.shrink_to_fit();
+		}
+		const double t2 = Seconds(t0);
+
+		// Pass 2: the JPGs and the sun's disk
+		double solidAngles[6] = {};
+		std::string errors[6];
+		{
+			std::vector<std::thread> threads;
+			for (int f = 0; f < 6; f++)
+				threads.emplace_back([&, f]()
+				{
+					const HRESULT hrCOM = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+					try
+					{
+						ComPtr<IWICImagingFactory> factory;
+						if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
+							errors[f] = "can't create the WIC factory";
+						else
+							WriteSkyFace(factory.Get(), faces[f], f, skyDir + "\\" + FACE_NAMES[f] + "." + std::to_string(f) + ".jpg",
+								exposure, search, solidAngles[f], errors[f]);
+					}
+					catch (...) { errors[f] = "out of memory"; }
+					if (SUCCEEDED(hrCOM))
+						CoUninitialize();
+				});
+			for (auto& t : threads)
+				t.join();
+		}
+		for (int f = 0; f < 6; f++)
+			if (!errors[f].empty())
+			{
+				log_debug("[DBG] [PROF] [HDR] ERROR: %s: %s", faces[f].c_str(), errors[f].c_str());
+				return false;
+			}
+		for (int f = 0; f < 6; f++)
+			info.sunSolidAngle += (float)solidAngles[f];
+		const double t3 = Seconds(t0);
+
+		if (!WriteLightDDS(cacheDir + "\\light.dds", sky, L))
+		{
+			log_debug("[DBG] [PROF] [HDR] ERROR: can't write %s\\light.dds", cacheDir.c_str());
+			return false;
+		}
+		if (!WriteLightTxt(cacheDir + "\\light.txt", stamp, info))
+		{
+			log_debug("[DBG] [PROF] [HDR] ERROR: can't write %s\\light.txt", cacheDir.c_str());
+			return false;
+		}
+		log_debug("[DBG] [PROF] [HDR] Cache built in %0.2f s (blocks %0.2f, sun + SH %0.2f, JPGs %0.2f): faces %dx%d, light %dx%d",
+			Seconds(t0), t1, t2 - t1, t3 - t2, size, size, L, L);
+		return true;
+	}
+}
+
+bool IsHDRCubeMapFolder(const std::string& path)
+{
+	std::string faces[6];
+	return ListHDRFaces(path, faces);
+}
+
+bool PrepareHDRCubeMap(const std::string& path, float exposure,
+	std::string& skyPath, std::string& lightDDSPath, HDRCubeMapInfo& info)
+{
+	std::string faces[6];
+	if (!ListHDRFaces(path, faces))
+	{
+		log_debug("[DBG] [PROF] [HDR] ERROR: %s doesn't have six .hdr faces (the digit before .hdr: 0..5)", path.c_str());
+		return false;
+	}
+	const std::string cacheDir = path + "\\cache";
+	skyPath = cacheDir + "\\sky";
+	lightDDSPath = cacheDir + "\\light.dds";
+	const std::string stamp = MakeStamp(faces, exposure);
+
+	if (ReadCache(cacheDir, stamp, info))
+		log_debug("[DBG] [PROF] [HDR] %s: using its cache", path.c_str());
+	else
+	{
+		log_debug("[DBG] [PROF] [HDR] %s: building its cache (exposure %0.3f)", path.c_str(), exposure);
+		bool ok = false;
+		try { ok = BuildCache(faces, cacheDir, skyPath, exposure, stamp, info); }
+		catch (...) { log_debug("[DBG] [PROF] [HDR] ERROR: out of memory"); }
+		if (!ok)
+			return false;
+	}
+
+	const float* d = info.sunDir;
+	const float* c = info.sunColor;
+	log_debug("[DBG] [PROF] [HDR] Sun: %s, dir %0.4f, %0.4f, %0.4f, color %0.4f, %0.4f, %0.4f, %0.1f%% of the light, disk %0.6f sr (%0.2f deg across)",
+		info.bHasSun ? "yes" : "no", d[0], d[1], d[2], c[0], c[1], c[2], 100.0f * info.sunEnergyFraction,
+		info.sunSolidAngle, 2.0 * sqrt(info.sunSolidAngle / PI) * 180.0 / PI);
+	log_debug("[DBG] [PROF] [HDR] Sky without the sun: average light %0.4f, %0.4f, %0.4f",
+		info.skySH[0][0] * 0.282095f, info.skySH[0][1] * 0.282095f, info.skySH[0][2] * 0.282095f);
+	return true;
+}

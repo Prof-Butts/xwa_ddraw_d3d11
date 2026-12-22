@@ -2609,7 +2609,8 @@ static bool PrefilterCubeMap(ID3D11Device* device, ID3D11DeviceContext* context,
 /// applies to both.
 /// When path has six .hdr faces, the faces come from its cache of JPGs, made from the .hdr
 /// files with hdrExposure (see HDRCubeMap.h); then *bHDR_out is true and *hdrInfo_out has the
-/// sun and the sky's light.
+/// sun and the sky's light. The SH and the prefiltered cubemap then come from the cache too:
+/// the sky without its sun, which lights the ships as XWA's sun instead.
 /// </summary>
 bool LoadCubeMap(const std::string path,
 	const float mipResolution, float* texResolution,
@@ -2643,16 +2644,17 @@ bool LoadCubeMap(const std::string path,
 
 	// An HDR cubemap: what's displayed comes from its cache of JPGs
 	std::string facesPath = path;
-	if (IsHDRCubeMapFolder(path))
+	std::string hdrLightDDSPath;
+	HDRCubeMapInfo hdrInfo;
+	const bool bHDR = IsHDRCubeMapFolder(path);
+	if (bHDR)
 	{
-		std::string lightDDSPath;
-		HDRCubeMapInfo info;
-		if (!PrepareHDRCubeMap(path, hdrExposure, facesPath, lightDDSPath, info))
+		if (!PrepareHDRCubeMap(path, hdrExposure, facesPath, hdrLightDDSPath, hdrInfo))
 			return false;
 		if (bHDR_out != nullptr)
 			*bHDR_out = true;
 		if (hdrInfo_out != nullptr)
-			*hdrInfo_out = info;
+			*hdrInfo_out = hdrInfo;
 	}
 
 	std::vector<std::wstring> fileNames = ListFiles(facesPath.c_str());
@@ -2785,6 +2787,42 @@ bool LoadCubeMap(const std::string path,
 
 	context->GenerateMips(*cubeTextureSRV);
 	//DirectX::SaveDDSTextureToFile(context, *cubeTexture, L"C:\\Temp\\_cubeTexture.dds");
+	if (bHDR)
+	{
+		// The light of an HDR cubemap: its sky without the sun, from the cache. The SH was
+		// computed from it, and light.dds is the prefilter's source. IllumBoost doesn't apply:
+		// nothing is clipped.
+		if (sh_out != nullptr)
+		{
+			for (int b = 0; b < 9; b++)
+			{
+				for (int c = 0; c < 3; c++)
+					sh_out[b][c] = hdrInfo.skySH[b][c];
+				sh_out[b][3] = 0.0f;
+			}
+			sh_out[0][3] = 1.0f;
+		}
+		if (prefTex != nullptr && prefSRV != nullptr)
+		{
+			wchar_t wPath[MAX_PATH];
+			size_t len = 0;
+			mbstowcs_s(&len, wPath, MAX_PATH, hdrLightDDSPath.c_str(), _TRUNCATE);
+			ComPtr<ID3D11Resource> lightRes;
+			ComPtr<ID3D11ShaderResourceView> lightSRV;
+			ComPtr<ID3D11Texture2D> lightTex;
+			HRESULT hr = DirectX::CreateDDSTextureFromFile(device, wPath, &lightRes, &lightSRV);
+			if (SUCCEEDED(hr))
+				hr = lightRes.As(&lightTex);
+			if (SUCCEEDED(hr))
+				PrefilterCubeMap(device, context, lightTex.Get(), lightSRV.Get(), 1.0f, prefTex, prefSRV);
+			else
+				log_debug("[DBG] [PROF] [HDR] ERROR: can't load %s: 0x%x, the reflections use the cubemap's mips",
+					hdrLightDDSPath.c_str(), hr);
+		}
+		log_debug("[DBG] [PROF] [HDR] The light comes from the cache: SH %s, prefiltered %s",
+			sh_out != nullptr ? "yes" : "no", (prefSRV != nullptr && *prefSRV != nullptr) ? "yes" : "no");
+		return true;
+	}
 	if (sh_out != nullptr)
 		ComputeCubeMapSH(device, context, *cubeTexture, sh_out, illumBoost);
 	if (prefTex != nullptr && prefSRV != nullptr)

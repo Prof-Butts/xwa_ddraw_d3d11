@@ -2444,6 +2444,71 @@ Matrix4 GetPlayerCraftMatrix(Vector4& Rs, Vector4& Us, Vector4& Fs, float scaleF
  * Sets the lights in the constant buffer used in the New Shading System.
  */
 /*
+ * HDR cubemaps (HDRCubeMap.h): the cubemap's sun replaces XWA's sun, its brightest light: its
+ * direction (the shading, RT shadows, shadow maps, clouds) and its color. UpdateHDRSun() picks it
+ * at the start of SetLights().
+ */
+static int g_iHDRSunLightIdx = -1;      // The XWA light that the cubemap's sun replaces (-1: none)
+static Vector4 g_HDRSunWorldDir;        // The cubemap's sun, in XWA's world axes
+static Vector3 g_HDRSunColor;           // Its color (linear: the irradiance on a surface facing it)
+
+// The HDR cubemap that's drawn now, and its rotation (Region<N>RotationX/Y/Z). nullptr if the
+// cubemap isn't an HDR one, or no cubemap is drawn (hangar, hyperspace).
+static const HDRCubeMapInfo* GetActiveHDRCubeMap(float& angX, float& angY, float& angZ)
+{
+	if (!g_config.EnableCubeMaps || g_HyperspacePhaseFSM != HS_INIT_ST ||
+		(g_playerInHangar != nullptr && *g_playerInHangar))
+		return nullptr;
+	int region = 0;
+	if (RenderCubeMapInThisRegion(&region))
+	{
+		if (!g_CubeMaps.regionHDR[region])
+			return nullptr;
+		angX = g_CubeMaps.regionAngX[region];
+		angY = g_CubeMaps.regionAngY[region];
+		angZ = g_CubeMaps.regionAngZ[region];
+		return &g_CubeMaps.regionHDRInfo[region];
+	}
+	if (!g_CubeMaps.bRenderAllRegions || !g_CubeMaps.allRegionsHDR)
+		return nullptr;
+	angX = g_CubeMaps.allRegionsAngX;
+	angY = g_CubeMaps.allRegionsAngY;
+	angZ = g_CubeMaps.allRegionsAngZ;
+	return &g_CubeMaps.allRegionsHDRInfo;
+}
+
+static void UpdateHDRSun()
+{
+	g_iHDRSunLightIdx = -1;
+	float angX = 0, angY = 0, angZ = 0;
+	const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(angX, angY, angZ);
+	const int numLights = min(MAX_XWA_LIGHTS, *s_XwaGlobalLightsCount);
+	// The old skybox orientation (use_default_skybox_orientation = 1) maps the cubemap differently
+	if (hdr == nullptr || !hdr->bHasSun || numLights <= 0 || !g_CubeMaps.bUseNewOrientation)
+		return;
+
+	// XWA's sun: its brightest light
+	int idx = 0;
+	for (int i = 1; i < numLights; i++)
+		if (s_XwaGlobalLights[i].Intensity > s_XwaGlobalLights[idx].Intensity)
+			idx = i;
+
+	// RenderDefaultBackground() maps XWA's world directions into the cubemap with
+	// -cubeMapRot * postSwap: the camera's matrices for the lights include a mirror (XWA's axes are
+	// left-handed), so the directions come out reversed. This is the inverse. Both are rotations,
+	// and postSwap is its own inverse.
+	Matrix4 rotInv = Matrix4().rotateZ(angZ) * Matrix4().rotateY(angY) * Matrix4().rotateX(angX);
+	rotInv.transpose();
+	const Matrix4 postSwap({ -1,0,0,0,  0,0,-1,0,  0,-1,0,0,  0,0,0,1 });
+	const Vector4 sunCube(-hdr->sunDir[0], -hdr->sunDir[1], -hdr->sunDir[2], 0.0f);
+	g_HDRSunWorldDir = postSwap * (rotInv * sunCube);
+	g_HDRSunWorldDir.w = 0.0f;
+	g_HDRSunWorldDir.normalize();
+	g_HDRSunColor = Vector3(hdr->sunColor[0], hdr->sunColor[1], hdr->sunColor[2]);
+	g_iHDRSunLightIdx = idx;
+}
+
+/*
  * Debug sun override (override_game_light_pos = 1 in SSAO.cfg).
  * The first time it's needed, this picks the brightest XWA light (the sun) and copies its
  * world-space direction to g_OverrideLightDir, so the hotkeys start from the game's sun.
@@ -2480,6 +2545,10 @@ static void InitOverrideLight()
  */
 static Vector4 GetXwaLightDir(int idx)
 {
+	// An HDR cubemap's sun replaces XWA's
+	if (idx == g_iHDRSunLightIdx)
+		return g_HDRSunWorldDir;
+
 	if (g_bOverrideLightPos && g_bOverrideLightInitialized && idx == g_iOverrideLightIdx)
 		return g_OverrideLightDir;
 
@@ -2705,6 +2774,7 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 
 	if (g_HyperspacePhaseFSM != HS_HYPER_TUNNEL_ST)
 	{
+		UpdateHDRSun();
 		InitOverrideLight();
 		for (int i = 0; i < maxLights; i++)
 		{
@@ -2798,6 +2868,20 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 			col.y = s_XwaGlobalLights[i].ColorG;
 			col.z = s_XwaGlobalLights[i].ColorB;
 			col.w = 0.0f;
+
+			// An HDR cubemap's sun: its color, as bright as XWA's sun for now
+			if (i == g_iHDRSunLightIdx)
+			{
+				const float xwaValue = 0.299f * col.x + 0.587f * col.y + 0.114f * col.z;
+				const float hdrValue = 0.299f * g_HDRSunColor.x + 0.587f * g_HDRSunColor.y + 0.114f * g_HDRSunColor.z;
+				if (hdrValue > 0.0f)
+				{
+					const float k = max(xwaValue, 0.1f) / hdrValue;
+					col.x = k * g_HDRSunColor.x;
+					col.y = k * g_HDRSunColor.y;
+					col.z = k * g_HDRSunColor.z;
+				}
+			}
 
 			// Prevent black suns.
 			// Some international languages may cause suns to get a black color if the

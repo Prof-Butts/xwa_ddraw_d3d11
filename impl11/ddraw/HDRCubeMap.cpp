@@ -38,16 +38,21 @@ using Microsoft::WRL::ComPtr;
 namespace
 {
 	// Bump it when the cache's contents change: the caches made by older versions are rebuilt
-	constexpr int CACHE_VERSION = 1;
+	// (2: the sun's removed region grew past its disk's edge)
+	constexpr int CACHE_VERSION = 2;
 	// The lighting's resolution per face: the blocks of pass 1, the SH and light.dds (the
 	// prefilter works at 256 at most)
 	constexpr int LIGHT_SIZE = 256;
 	// The JPGs' largest size per face
 	constexpr int MAX_SKY_SIZE = 4096;
-	// The sun: the blocks within SUN_MAX_ANGLE of the brightest one that are at least SUN_THRESHOLD
-	// as bright. It's only a sun if it has at least SUN_MIN_FRACTION of the sky's light.
+	// The sun's disk: the blocks within SUN_MAX_ANGLE of the brightest one that are at least
+	// SUN_THRESHOLD as bright. Everything within SUN_EDGE_TEXELS past them is removed too: the
+	// blocks that the disk's edge only partly covers are below the threshold, and they left a
+	// bright ring around the removed disk. It's only a sun if it has at least SUN_MIN_FRACTION of
+	// the sky's light.
 	constexpr double SUN_MAX_ANGLE = 10.0; // deg
 	constexpr double SUN_THRESHOLD = 0.05;
+	constexpr double SUN_EDGE_TEXELS = 2.0;
 	constexpr double SUN_MIN_FRACTION = 0.05;
 	// The sun's disk: its full-resolution texels above this fraction of its peak
 	constexpr double SUN_DISK_THRESHOLD = 0.5;
@@ -458,24 +463,31 @@ namespace
 			}
 		const float* peakDir = &dirs[3 * peakK];
 
-		// The sun's blocks
+		// The sun's disk: how far its bright blocks go from the brightest one
 		const double maxCos = cos(SUN_MAX_ANGLE * PI / 180.0);
-		std::vector<uint8_t> isSun(6 * N, 0);
 		double minCos = 1.0;
 		for (size_t k = 0; k < 6 * N; k++)
 		{
 			const double cosA = dirs[3 * k] * peakDir[0] + dirs[3 * k + 1] * peakDir[1] + dirs[3 * k + 2] * peakDir[2];
 			if (cosA >= maxCos && Luminance(&faces[k / N].rgb[3 * (k % N)]) >= SUN_THRESHOLD * peakLum)
-			{
-				isSun[k] = 1;
 				minCos = std::min(minCos, cosA);
-			}
+		}
+		const double texelAngle = (PI / 2.0) / L;
+		const double diskAngle = acos(std::min(1.0, minCos));
+
+		// The sun's blocks: all of them up to a little past the disk's edge
+		const double sunAngle = diskAngle + SUN_EDGE_TEXELS * texelAngle;
+		const double sunCos = cos(std::min(PI, sunAngle));
+		std::vector<uint8_t> isSun(6 * N, 0);
+		for (size_t k = 0; k < 6 * N; k++)
+		{
+			const double cosA = dirs[3 * k] * peakDir[0] + dirs[3 * k + 1] * peakDir[1] + dirs[3 * k + 2] * peakDir[2];
+			isSun[k] = cosA >= sunCos ? 1 : 0;
 		}
 
-		// The sky behind the sun: the average of a ring of blocks around it
-		const double texelAngle = (PI / 2.0) / L;
-		const double sunAngle = acos(std::min(1.0, minCos));
-		const double ringCos = cos(std::min(PI, sunAngle + 3.0 * texelAngle));
+		// The sky behind the sun: the average of a thin ring of blocks around it, so it meets the
+		// sun's glow at the edge without a step
+		const double ringCos = cos(std::min(PI, sunAngle + 1.5 * texelAngle));
 		double ring[3] = { 0, 0, 0 }, ringW = 0;
 		for (size_t k = 0; k < 6 * N; k++)
 		{
@@ -530,7 +542,7 @@ namespace
 
 			for (int i = 0; i < 3; i++)
 				search.dir[i] = info.sunDir[i];
-			search.cutoffCos = cos(std::min(PI, sunAngle + texelAngle));
+			search.cutoffCos = cos(std::min(PI, diskAngle + texelAngle));
 			search.diskThreshold = (float)(SUN_DISK_THRESHOLD * peakFull);
 		}
 
@@ -556,9 +568,9 @@ namespace
 			for (int i = 0; i < 3; i++)
 				info.skySH[b][i] = (float)(acc[b][i] * band[b]);
 
-		log_debug("[DBG] [PROF] [HDR] Peak block %0.1f (texel %0.1f), all the light %0.4f (lum * sr), sun %0.1f%% (min %0.0f%%), %d deg wide, sky behind it %0.4f, %0.4f, %0.4f",
+		log_debug("[DBG] [PROF] [HDR] Peak block %0.1f (texel %0.1f), all the light %0.4f (lum * sr), sun %0.1f%% (min %0.0f%%), removed %0.2f deg across, sky behind it %0.4f, %0.4f, %0.4f",
 			peakLum, peakFull, total, 100.0 * info.sunEnergyFraction, 100.0 * SUN_MIN_FRACTION,
-			(int)(2.0 * sunAngle * 180.0 / PI + 0.5), ring[0], ring[1], ring[2]);
+			2.0 * sunAngle * 180.0 / PI, ring[0], ring[1], ring[2]);
 	}
 
 	// ---------------------------------------------------------------------------------------

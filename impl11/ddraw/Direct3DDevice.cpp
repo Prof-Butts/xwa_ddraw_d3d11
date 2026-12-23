@@ -839,6 +839,16 @@ inline bool IsInMap(const std::map<int, bool>& map, int key)
 	return (map.find(key) != map.end());
 }
 
+bool IsBackdropDisabled(int key)
+{
+	// "EnabledBackdrops = ALL" enables all backdrops, and EnabledBackdrops overrides the rest
+	if (IsInMap(g_EnabledOvrGroupIdImageIdMap, -1) || IsInMap(g_EnabledOvrGroupIdImageIdMap, key))
+		return false;
+	return IsInMap(g_DisabledGroupIdImageIdMap, -1) || // Are all backdrops disabled?
+		IsInMap(g_StarfieldGroupIdImageIdMap, key) ||   // Is it a known (default) backdrop in XWAU?
+		IsInMap(g_DisabledGroupIdImageIdMap, key);      // Is it explicitly disabled?
+}
+
 int g_ExecuteCount;
 int g_ExecuteVertexCount;
 int g_ExecuteIndexCount;
@@ -5234,15 +5244,9 @@ HRESULT Direct3DDevice::Execute(
 
 					if (g_config.EnableCubeMaps &&
 						isBackdrop && // We only skip backdrops, everything else should be rendered
-						!IsInMap(g_EnabledOvrGroupIdImageIdMap, -1) && // "EnabledBackdrops = ALL" enables all backdrops
 						(g_CubeMaps.bRenderAllRegions || (validRegion && g_CubeMaps.bRenderInThisRegion[region])) &&
-
-						// If this GroupId-ImageId is disabled...
-						(IsInMap(g_DisabledGroupIdImageIdMap, -1)   || // Are all backdrops disabled?
-						 IsInMap(g_StarfieldGroupIdImageIdMap, key) || // Is it a known (default) backdrop in XWAU?
-						 IsInMap(g_DisabledGroupIdImageIdMap, key)) && // Is it explicitly disabled?
-						// ... but is not in the enabled-override list...
-						!IsInMap(g_EnabledOvrGroupIdImageIdMap, key))
+						// DisabledBackdrops, the default starfields, and EnabledBackdrops
+						IsBackdropDisabled(key))
 						// Then this is a skippable backdrop (starfield)
 						goto out;
 				}

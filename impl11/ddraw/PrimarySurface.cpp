@@ -2445,16 +2445,20 @@ Matrix4 GetPlayerCraftMatrix(Vector4& Rs, Vector4& Us, Vector4& Fs, float scaleF
  */
 /*
  * HDR cubemaps (HDRCubeMap.h): the cubemap's sun replaces XWA's sun, its brightest light: its
- * direction (the shading, RT shadows, shadow maps, clouds) and its color. UpdateHDRSun() picks it
- * at the start of SetLights().
+ * direction (the shading, RT shadows, shadow maps, clouds), its color and its intensity. Its sky
+ * (the ambient light and the reflections) gets the same scale, so they keep the HDR's ratio.
+ * UpdateHDRSun() picks them at the start of SetLights().
  */
 static int g_iHDRSunLightIdx = -1;      // The XWA light that the cubemap's sun replaces (-1: none)
 static Vector4 g_HDRSunWorldDir;        // The cubemap's sun, in XWA's world axes
 static Vector3 g_HDRSunColor;           // Its color (linear: the irradiance on a surface facing it)
+// What the HDR cubemap's light is multiplied by: its sun, its ambient light (instead of AmbientInt)
+// and its reflections (instead of Specular). 0: no HDR cubemap.
+static float g_fHDRLightScale = 0.0f;
 
-// The HDR cubemap that's drawn now, and its rotation (Region<N>RotationX/Y/Z). nullptr if the
-// cubemap isn't an HDR one, or no cubemap is drawn (hangar, hyperspace).
-static const HDRCubeMapInfo* GetActiveHDRCubeMap(float& angX, float& angY, float& angZ)
+// The HDR cubemap that's drawn now, its rotation (Region<N>RotationX/Y/Z) and its HDRIntensity.
+// nullptr if the cubemap isn't an HDR one, or no cubemap is drawn (hangar, hyperspace).
+static const HDRCubeMapInfo* GetActiveHDRCubeMap(float& angX, float& angY, float& angZ, float& intensity)
 {
 	if (!g_config.EnableCubeMaps || g_HyperspacePhaseFSM != HS_INIT_ST ||
 		(g_playerInHangar != nullptr && *g_playerInHangar))
@@ -2467,6 +2471,7 @@ static const HDRCubeMapInfo* GetActiveHDRCubeMap(float& angX, float& angY, float
 		angX = g_CubeMaps.regionAngX[region];
 		angY = g_CubeMaps.regionAngY[region];
 		angZ = g_CubeMaps.regionAngZ[region];
+		intensity = g_CubeMaps.regionHDRIntensity[region];
 		return &g_CubeMaps.regionHDRInfo[region];
 	}
 	if (!g_CubeMaps.bRenderAllRegions || !g_CubeMaps.allRegionsHDR)
@@ -2474,24 +2479,58 @@ static const HDRCubeMapInfo* GetActiveHDRCubeMap(float& angX, float& angY, float
 	angX = g_CubeMaps.allRegionsAngX;
 	angY = g_CubeMaps.allRegionsAngY;
 	angZ = g_CubeMaps.allRegionsAngZ;
+	intensity = g_CubeMaps.allRegionsHDRIntensity;
 	return &g_CubeMaps.allRegionsHDRInfo;
 }
 
-static void UpdateHDRSun()
+// lightsIntensity: what XWA's suns are multiplied by (pbr_lights_intensity)
+static void UpdateHDRSun(float lightsIntensity)
 {
 	g_iHDRSunLightIdx = -1;
-	float angX = 0, angY = 0, angZ = 0;
-	const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(angX, angY, angZ);
-	const int numLights = min(MAX_XWA_LIGHTS, *s_XwaGlobalLightsCount);
-	// The old skybox orientation (use_default_skybox_orientation = 1) maps the cubemap differently
-	if (hdr == nullptr || !hdr->bHasSun || numLights <= 0 || !g_CubeMaps.bUseNewOrientation)
+	g_fHDRLightScale = 0.0f;
+	float angX = 0, angY = 0, angZ = 0, intensity = 1.0f;
+	const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(angX, angY, angZ, intensity);
+	if (hdr == nullptr)
 		return;
 
-	// XWA's sun: its brightest light
-	int idx = 0;
-	for (int i = 1; i < numLights; i++)
-		if (s_XwaGlobalLights[i].Intensity > s_XwaGlobalLights[idx].Intensity)
+	// The scale: at HDRIntensity = 1, the sun is as bright as XWA's suns (its luminance is
+	// pbr_lights_intensity). A light's color is its irradiance / PI (PBRShadingV2.h), and the SH
+	// are irradiance / PI too, so the sky's light keeps its ratio to the sun's. Without a sun,
+	// the HDR's own values are used.
+	const float* c = hdr->sunColor;
+	const float sunLum = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+	g_fHDRLightScale = intensity * lightsIntensity * ((hdr->bHasSun && sunLum > 0.0f) ? PI / sunLum : 1.0f);
+	static float s_lastScale = -1.0f;
+	if (g_fHDRLightScale != s_lastScale)
+	{
+		s_lastScale = g_fHDRLightScale;
+		log_debug("[DBG] [PROF] [HDR] Light scale %0.3f: HDRIntensity %0.3f, lights intensity %0.3f, sun %0.4f; "
+			"the sun's light %0.3f, %0.3f, %0.3f, the sky's average %0.4f, %0.4f, %0.4f",
+			g_fHDRLightScale, intensity, lightsIntensity, sunLum,
+			g_fHDRLightScale * c[0] / PI, g_fHDRLightScale * c[1] / PI, g_fHDRLightScale * c[2] / PI,
+			g_fHDRLightScale * hdr->skySH[0][0] * 0.282095f, g_fHDRLightScale * hdr->skySH[0][1] * 0.282095f,
+			g_fHDRLightScale * hdr->skySH[0][2] * 0.282095f);
+	}
+
+	const int numLights = min(MAX_XWA_LIGHTS, *s_XwaGlobalLightsCount);
+	// The old skybox orientation (use_default_skybox_orientation = 1) maps the cubemap differently
+	if (!hdr->bHasSun || numLights <= 0 || !g_CubeMaps.bUseNewOrientation)
+		return;
+
+	// XWA's sun: its brightest light that's tagged as a sun (TagXWALights()). Light-emitting
+	// backdrops (planets, nebulae) can be brighter than the sun. Until the lights are tagged,
+	// they're all suns; if none is a sun, the brightest light.
+	int idx = -1;
+	for (int i = 0; i < numLights; i++)
+		if (g_XWALightInfo[i].bIsSun && (idx < 0 || s_XwaGlobalLights[i].Intensity > s_XwaGlobalLights[idx].Intensity))
 			idx = i;
+	if (idx < 0)
+	{
+		idx = 0;
+		for (int i = 1; i < numLights; i++)
+			if (s_XwaGlobalLights[i].Intensity > s_XwaGlobalLights[idx].Intensity)
+				idx = i;
+	}
 
 	// RenderDefaultBackground() maps XWA's world directions into the cubemap with
 	// -cubeMapRot * postSwap: the camera's matrices for the lights include a mirror (XWA's axes are
@@ -2774,7 +2813,8 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 
 	if (g_HyperspacePhaseFSM != HS_HYPER_TUNNEL_ST)
 	{
-		UpdateHDRSun();
+		// XWA's suns get pbr_lights_intensity (lightsMultiplier) below, but not in the DS2 mission
+		UpdateHDRSun((g_ShadingSys_PSBuffer.HDREnabled && !bDS2Mission) ? lightsMultiplier : 1.0f);
 		InitOverrideLight();
 		for (int i = 0; i < maxLights; i++)
 		{
@@ -2869,20 +2909,6 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 			col.z = s_XwaGlobalLights[i].ColorB;
 			col.w = 0.0f;
 
-			// An HDR cubemap's sun: its color, as bright as XWA's sun for now
-			if (i == g_iHDRSunLightIdx)
-			{
-				const float xwaValue = 0.299f * col.x + 0.587f * col.y + 0.114f * col.z;
-				const float hdrValue = 0.299f * g_HDRSunColor.x + 0.587f * g_HDRSunColor.y + 0.114f * g_HDRSunColor.z;
-				if (hdrValue > 0.0f)
-				{
-					const float k = max(xwaValue, 0.1f) / hdrValue;
-					col.x = k * g_HDRSunColor.x;
-					col.y = k * g_HDRSunColor.y;
-					col.z = k * g_HDRSunColor.z;
-				}
-			}
-
 			// Prevent black suns.
 			// Some international languages may cause suns to get a black color if the
 			// FGs are messed. This code prevents such black suns, but it's currently
@@ -2965,6 +2991,27 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 			g_ShadingSys_PSBuffer.LightColor[i].x *= lightsColor.x;
 			g_ShadingSys_PSBuffer.LightColor[i].y *= lightsColor.y;
 			g_ShadingSys_PSBuffer.LightColor[i].z *= lightsColor.z;
+
+			// An HDR cubemap's sun: its own color and intensity, with the scale of its sky (none
+			// of the adjustments above: it's already the light the HDR says). It's the main light.
+			if (i == g_iHDRSunLightIdx)
+			{
+				g_ShadingSys_PSBuffer.LightColor[i].x = g_fHDRLightScale * g_HDRSunColor.x / PI;
+				g_ShadingSys_PSBuffer.LightColor[i].y = g_fHDRLightScale * g_HDRSunColor.y / PI;
+				g_ShadingSys_PSBuffer.LightColor[i].z = g_fHDRLightScale * g_HDRSunColor.z / PI;
+				g_ShadingSys_PSBuffer.LightColor[i].w = 1.0f;
+				intensity = FLT_MAX;
+			}
+			// With an HDR cubemap, the light of a backdrop that's hidden (DisabledBackdrops) is
+			// turned off too: the HDR's sky has the scene's light
+			else if (g_fHDRLightScale > 0.0f && i < MAX_XWA_LIGHTS && g_XWALightInfo[i].backdropKey >= 0 &&
+				IsBackdropDisabled(g_XWALightInfo[i].backdropKey))
+			{
+				g_ShadingSys_PSBuffer.LightColor[i].x = 0.0f;
+				g_ShadingSys_PSBuffer.LightColor[i].y = 0.0f;
+				g_ShadingSys_PSBuffer.LightColor[i].z = 0.0f;
+				intensity = 0.0f;
+			}
 
 			// Keep track of the light with the highest intensity
 			if (intensity > maxIntensity) {
@@ -4915,6 +4962,14 @@ void PrimarySurface::DeferredPass()
 		cubeMapAmbientMin = g_CubeMaps.regionAmbientMin[region];
 		cubeMapMipLevel   = g_CubeMaps.regionDiffuseMipLevel[region];
 		if (renderIllumCubeMapInThisRegion) cubeMapMipLevel = g_CubeMaps.regionIllumDiffuseMipLevel[region];
+	}
+
+	// An HDR cubemap: its ambient light and its reflections get the scale of its sun (SetLights()),
+	// instead of AmbientInt and Specular
+	if (g_fHDRLightScale > 0.0f)
+	{
+		cubeMapAmbientInt = g_fHDRLightScale;
+		cubeMapSpecular   = g_fHDRLightScale;
 	}
 
 	const bool bInHyperspace = (g_HyperspacePhaseFSM != HS_INIT_ST);
@@ -10579,6 +10634,7 @@ void PrimarySurface::TagXWALights()
 	{
 		g_XWALightInfo[i].bIsSun = false;
 		g_XWALightInfo[i].bTagged = false;
+		g_XWALightInfo[i].backdropKey = -1;
 	}
 
 	for (int FGIdx = 0; FGIdx < MAX_FLIGHT_GROUPS; FGIdx++)
@@ -10622,6 +10678,22 @@ void PrimarySurface::TagXWALights()
 
 				Vector3 S = Vector3((float)SX, (float)-SY, (float)SZ);
 				S = S.normalize();
+
+				// The backdrop of each light: its light points at it, like the suns' below.
+				// HDR cubemaps turn off the lights of the backdrops they hide.
+				const int backdropKey = MakeKeyFromGroupIdImageId(GroupId, ImageId);
+				for (int LightIdx = 0; LightIdx < min(numLights, MAX_XWA_LIGHTS); LightIdx++)
+				{
+					if (g_XWALightInfo[LightIdx].backdropKey >= 0)
+						continue;
+					Vector3 L = Vector3(
+						s_XwaGlobalLights[LightIdx].PositionX / 32768.0f,
+						s_XwaGlobalLights[LightIdx].PositionY / 32768.0f,
+						s_XwaGlobalLights[LightIdx].PositionZ / 32768.0f);
+					L = L.normalize();
+					if (L.dot(S) > 0.975f)
+						g_XWALightInfo[LightIdx].backdropKey = backdropKey;
+				}
 
 				// These are the GroupIds that correspond to suns:
 				if (9001 <= GroupId && GroupId <= 9010)

@@ -2878,6 +2878,8 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 	g_CubeMaps.allRegionsIllumBoost = max(0.0f, GetFileKeyValueFloat(lines, "AllRegionsIllumBoost", 1.0f));
 	// HDR cubemaps: the exposure of the sky that's displayed
 	g_CubeMaps.allRegionsHDRExposure = max(0.0f, GetFileKeyValueFloat(lines, "AllRegionsHDRExposure", 1.0f));
+	// HDR cubemaps: the strength of their light (the sun, the ambient and the reflections)
+	g_CubeMaps.allRegionsHDRIntensity = max(0.0f, GetFileKeyValueFloat(lines, "AllRegionsHDRIntensity", 1.0f));
 
 	g_CubeMaps.allRegionsMipRes = GetFileKeyValueFloat(lines, "AllRegionsReflectionRes", 8.0f);
 	g_CubeMaps.allRegionsDiffuseMipLevel = FindMipLevel(g_CubeMaps.allRegionsTexRes, g_CubeMaps.allRegionsMipRes);
@@ -2907,6 +2909,7 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 	char* regionMipRes[MAX_MISSION_REGIONS] = { "Region0ReflectionRes", "Region1ReflectionRes", "Region2ReflectionRes", "Region3ReflectionRes" };
 	char* regionIllumBoost[MAX_MISSION_REGIONS] = { "Region0IllumBoost", "Region1IllumBoost", "Region2IllumBoost", "Region3IllumBoost" };
 	char* regionHDRExposure[MAX_MISSION_REGIONS] = { "Region0HDRExposure", "Region1HDRExposure", "Region2HDRExposure", "Region3HDRExposure" };
+	char* regionHDRIntensity[MAX_MISSION_REGIONS] = { "Region0HDRIntensity", "Region1HDRIntensity", "Region2HDRIntensity", "Region3HDRIntensity" };
 	for (int i = 0; i < MAX_MISSION_REGIONS; i++)
 	{
 		g_CubeMaps.regionSpecular[i]   = GetFileKeyValueFloat(lines, regionSpecNames[i], 0.70f);
@@ -2929,6 +2932,7 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 		// Defaults to the boost of all the regions
 		g_CubeMaps.regionIllumBoost[i] = max(0.0f, GetFileKeyValueFloat(lines, regionIllumBoost[i], g_CubeMaps.allRegionsIllumBoost));
 		g_CubeMaps.regionHDRExposure[i] = max(0.0f, GetFileKeyValueFloat(lines, regionHDRExposure[i], g_CubeMaps.allRegionsHDRExposure));
+		g_CubeMaps.regionHDRIntensity[i] = max(0.0f, GetFileKeyValueFloat(lines, regionHDRIntensity[i], g_CubeMaps.allRegionsHDRIntensity));
 		g_CubeMaps.regionDiffuseMipLevel[i] = FindMipLevel(g_CubeMaps.regionTexRes[i], g_CubeMaps.regionMipRes[i]);
 	}
 }

@@ -132,6 +132,9 @@ public:
 class XWALightInfo {
 public:
 	bool bTagged, bIsSun;
+	// The backdrop the light comes from (MakeKeyFromGroupIdImageId()), -1 if unknown. Set by
+	// TagXWALights().
+	int backdropKey;
 
 public:
 	XWALightInfo() {
@@ -141,6 +144,7 @@ public:
 	void Reset() {
 		this->bTagged = false;
 		this->bIsSun = true;
+		this->backdropKey = -1;
 	}
 };
 

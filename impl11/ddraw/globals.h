@@ -597,6 +597,11 @@ struct CubeMapData
 	// It doesn't change the lighting. See HDRCubeMap.h.
 	float allRegionsHDRExposure = 1.0f;
 	float regionHDRExposure[MAX_MISSION_REGIONS] = { 1, 1, 1, 1 };
+	// AllRegionsHDRIntensity, RegionNHDRIntensity (mission .ini): how bright an HDR cubemap's light
+	// is: its sun, its ambient light and its reflections together, so they keep the HDR's ratio.
+	// At 1, the sun is as bright as XWA's suns (pbr_lights_intensity).
+	float allRegionsHDRIntensity = 1.0f;
+	float regionHDRIntensity[MAX_MISSION_REGIONS] = { 1, 1, 1, 1 };
 	// True when the cubemap is an HDR one; then its HDRInfo has its sun and its sky's light
 	bool allRegionsHDR = false;
 	bool regionHDR[MAX_MISSION_REGIONS] = { false, false, false, false };

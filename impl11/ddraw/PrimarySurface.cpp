@@ -2462,12 +2462,23 @@ static bool g_bHDRSunInView = false;
 static Vector3 g_HDRSunViewDir;
 // True when the HDR cubemap's sun replaces XWA's this frame (UpdateHDRSun())
 static bool g_bHDRSunReplacesXWASun = false;
+// HDRAmbientIntensity and HDRAmbientSaturation this frame (UpdateHDRSun())
+static float g_fHDRAmbientIntensity = 1.0f;
+static float g_fHDRAmbientSaturation = 1.0f;
 
-// The HDR cubemap that's drawn now, its rotation (Region<N>RotationX/Y/Z), its HDRIntensity and
-// its HDRSunEnabled. nullptr if the cubemap isn't an HDR one, or no cubemap is drawn (hangar,
-// hyperspace).
-static const HDRCubeMapInfo* GetActiveHDRCubeMap(float& angX, float& angY, float& angZ, float& intensity,
-	bool* sunEnabled = nullptr)
+// The mission's settings for the HDR cubemap that's drawn now (its region's, or AllRegions')
+struct HDRRegionSettings
+{
+	float angX = 0, angY = 0, angZ = 0;  // Region<N>RotationX/Y/Z
+	float intensity = 1.0f;              // HDRIntensity
+	bool  sunEnabled = true;             // HDRSunEnabled
+	float ambientIntensity = 1.0f;       // HDRAmbientIntensity
+	float ambientSaturation = 1.0f;      // HDRAmbientSaturation
+};
+
+// The HDR cubemap that's drawn now, and its settings. nullptr if the cubemap isn't an HDR one, or
+// no cubemap is drawn (hangar, hyperspace).
+static const HDRCubeMapInfo* GetActiveHDRCubeMap(HDRRegionSettings& set)
 {
 	if (!g_config.EnableCubeMaps || g_HyperspacePhaseFSM != HS_INIT_ST ||
 		(g_playerInHangar != nullptr && *g_playerInHangar))
@@ -2477,22 +2488,24 @@ static const HDRCubeMapInfo* GetActiveHDRCubeMap(float& angX, float& angY, float
 	{
 		if (!g_CubeMaps.regionHDR[region])
 			return nullptr;
-		angX = g_CubeMaps.regionAngX[region];
-		angY = g_CubeMaps.regionAngY[region];
-		angZ = g_CubeMaps.regionAngZ[region];
-		intensity = g_CubeMaps.regionHDRIntensity[region];
-		if (sunEnabled != nullptr)
-			*sunEnabled = g_CubeMaps.regionHDRSunEnabled[region];
+		set.angX = g_CubeMaps.regionAngX[region];
+		set.angY = g_CubeMaps.regionAngY[region];
+		set.angZ = g_CubeMaps.regionAngZ[region];
+		set.intensity = g_CubeMaps.regionHDRIntensity[region];
+		set.sunEnabled = g_CubeMaps.regionHDRSunEnabled[region];
+		set.ambientIntensity = g_CubeMaps.regionHDRAmbientIntensity[region];
+		set.ambientSaturation = g_CubeMaps.regionHDRAmbientSaturation[region];
 		return &g_CubeMaps.regionHDRInfo[region];
 	}
 	if (!g_CubeMaps.bRenderAllRegions || !g_CubeMaps.allRegionsHDR)
 		return nullptr;
-	angX = g_CubeMaps.allRegionsAngX;
-	angY = g_CubeMaps.allRegionsAngY;
-	angZ = g_CubeMaps.allRegionsAngZ;
-	intensity = g_CubeMaps.allRegionsHDRIntensity;
-	if (sunEnabled != nullptr)
-		*sunEnabled = g_CubeMaps.allRegionsHDRSunEnabled;
+	set.angX = g_CubeMaps.allRegionsAngX;
+	set.angY = g_CubeMaps.allRegionsAngY;
+	set.angZ = g_CubeMaps.allRegionsAngZ;
+	set.intensity = g_CubeMaps.allRegionsHDRIntensity;
+	set.sunEnabled = g_CubeMaps.allRegionsHDRSunEnabled;
+	set.ambientIntensity = g_CubeMaps.allRegionsHDRAmbientIntensity;
+	set.ambientSaturation = g_CubeMaps.allRegionsHDRAmbientSaturation;
 	return &g_CubeMaps.allRegionsHDRInfo;
 }
 
@@ -2507,10 +2520,9 @@ static bool HDRSunReplacesXWASun(const HDRCubeMapInfo* hdr, bool sunEnabled)
 
 bool IsHDRSunReplacingXWASun()
 {
-	float angX, angY, angZ, intensity;
-	bool sunEnabled = false;
-	const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(angX, angY, angZ, intensity, &sunEnabled);
-	return HDRSunReplacesXWASun(hdr, sunEnabled);
+	HDRRegionSettings set;
+	const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(set);
+	return HDRSunReplacesXWASun(hdr, set.sunEnabled);
 }
 
 void ProjectSunDirectionVR(const Vector3& dir, Vector2 uvs[2]); // Direct3DDevice.cpp
@@ -2537,10 +2549,9 @@ static void PrepareHDRSunFlare()
 {
 	if (!g_bHDRSunInView || g_ShadertoyBuffer.SunFlareCount > 0)
 		return;
-	float angX, angY, angZ, intensity;
-	bool sunEnabled = false;
-	const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(angX, angY, angZ, intensity, &sunEnabled);
-	if (!HDRSunReplacesXWASun(hdr, sunEnabled))
+	HDRRegionSettings set;
+	const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(set);
+	if (!HDRSunReplacesXWASun(hdr, set.sunEnabled))
 		return;
 
 	const Vector3& d = g_HDRSunViewDir;
@@ -2597,12 +2608,16 @@ static void UpdateHDRSun(float lightsIntensity)
 {
 	g_iHDRSunLightIdx = -1;
 	g_fHDRLightScale = 0.0f;
-	float angX = 0, angY = 0, angZ = 0, intensity = 1.0f;
-	bool sunEnabled = false;
-	const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(angX, angY, angZ, intensity, &sunEnabled);
-	g_bHDRSunReplacesXWASun = HDRSunReplacesXWASun(hdr, sunEnabled);
+	g_fHDRAmbientIntensity = 1.0f;
+	g_fHDRAmbientSaturation = 1.0f;
+	HDRRegionSettings set;
+	const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(set);
+	g_bHDRSunReplacesXWASun = HDRSunReplacesXWASun(hdr, set.sunEnabled);
 	if (hdr == nullptr)
 		return;
+	const float intensity = set.intensity;
+	g_fHDRAmbientIntensity = set.ambientIntensity;
+	g_fHDRAmbientSaturation = set.ambientSaturation;
 
 	// The scale: at HDRIntensity = 1, the sun is as bright as XWA's suns (its luminance is
 	// pbr_lights_intensity). A light's color is its irradiance / PI (PBRShadingV2.h), and the SH
@@ -2611,16 +2626,21 @@ static void UpdateHDRSun(float lightsIntensity)
 	const float* c = hdr->sunColor;
 	const float sunLum = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
 	g_fHDRLightScale = intensity * lightsIntensity * ((hdr->bHasSun && sunLum > 0.0f) ? PI / sunLum : 1.0f);
-	static float s_lastScale = -1.0f;
-	if (g_fHDRLightScale != s_lastScale)
+	static float s_lastScale = -1.0f, s_lastAmbient = -1.0f, s_lastSaturation = -1.0f;
+	if (g_fHDRLightScale != s_lastScale || g_fHDRAmbientIntensity != s_lastAmbient ||
+		g_fHDRAmbientSaturation != s_lastSaturation)
 	{
 		s_lastScale = g_fHDRLightScale;
+		s_lastAmbient = g_fHDRAmbientIntensity;
+		s_lastSaturation = g_fHDRAmbientSaturation;
+		const float a = g_fHDRLightScale * g_fHDRAmbientIntensity * 0.282095f;
 		log_debug("[DBG] [PROF] [HDR] Light scale %0.3f: HDRIntensity %0.3f, lights intensity %0.3f, sun %0.4f; "
-			"the sun's light %0.3f, %0.3f, %0.3f, the sky's average %0.4f, %0.4f, %0.4f",
+			"the sun's light %0.3f, %0.3f, %0.3f, the sky's average %0.4f, %0.4f, %0.4f "
+			"(HDRAmbientIntensity %0.3f, HDRAmbientSaturation %0.3f)",
 			g_fHDRLightScale, intensity, lightsIntensity, sunLum,
 			g_fHDRLightScale * c[0] / PI, g_fHDRLightScale * c[1] / PI, g_fHDRLightScale * c[2] / PI,
-			g_fHDRLightScale * hdr->skySH[0][0] * 0.282095f, g_fHDRLightScale * hdr->skySH[0][1] * 0.282095f,
-			g_fHDRLightScale * hdr->skySH[0][2] * 0.282095f);
+			a * hdr->skySH[0][0], a * hdr->skySH[0][1], a * hdr->skySH[0][2],
+			g_fHDRAmbientIntensity, g_fHDRAmbientSaturation);
 	}
 
 	const int numLights = min(MAX_XWA_LIGHTS, *s_XwaGlobalLightsCount);
@@ -2647,7 +2667,7 @@ static void UpdateHDRSun(float lightsIntensity)
 	// -cubeMapRot * postSwap: the camera's matrices for the lights include a mirror (XWA's axes are
 	// left-handed), so the directions come out reversed. This is the inverse. Both are rotations,
 	// and postSwap is its own inverse.
-	Matrix4 rotInv = Matrix4().rotateZ(angZ) * Matrix4().rotateY(angY) * Matrix4().rotateX(angX);
+	Matrix4 rotInv = Matrix4().rotateZ(set.angZ) * Matrix4().rotateY(set.angY) * Matrix4().rotateX(set.angX);
 	rotInv.transpose();
 	const Matrix4 postSwap({ -1,0,0,0,  0,0,-1,0,  0,-1,0,0,  0,0,0,1 });
 	const Vector4 sunCube(-hdr->sunDir[0], -hdr->sunDir[1], -hdr->sunDir[2], 0.0f);
@@ -5078,11 +5098,11 @@ void PrimarySurface::DeferredPass()
 	}
 
 	// An HDR cubemap: its ambient light and its reflections get the scale of its sun (SetLights()),
-	// instead of AmbientInt and Specular
+	// instead of AmbientInt and Specular, times HDRAmbientIntensity
 	if (g_fHDRLightScale > 0.0f)
 	{
-		cubeMapAmbientInt = g_fHDRLightScale;
-		cubeMapSpecular   = g_fHDRLightScale;
+		cubeMapAmbientInt = g_fHDRLightScale * g_fHDRAmbientIntensity;
+		cubeMapSpecular   = g_fHDRLightScale * g_fHDRAmbientIntensity;
 	}
 
 	const bool bInHyperspace = (g_HyperspacePhaseFSM != HS_INIT_ST);
@@ -5120,6 +5140,18 @@ void PrimarySurface::DeferredPass()
 			if (renderIllumCubeMapInThisRegion) sh = g_CubeMaps.regionIllumSH[region];
 		}
 		memcpy(g_ShadingSys_PSBuffer.env_sh, sh, sizeof(g_ShadingSys_PSBuffer.env_sh));
+		// HDRAmbientSaturation: each coefficient moves toward its luminance (the SH are linear, so
+		// this desaturates the ambient light in every direction, and keeps its brightness)
+		if (g_fHDRLightScale > 0.0f && g_fHDRAmbientSaturation != 1.0f)
+		{
+			for (int b = 0; b < 9; b++)
+			{
+				float* c = g_ShadingSys_PSBuffer.env_sh[b];
+				const float lum = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+				for (int k = 0; k < 3; k++)
+					c[k] = lum + g_fHDRAmbientSaturation * (c[k] - lum);
+			}
+		}
 		g_ShadingSys_PSBuffer.env_sh_valid = (cubeMappingEnabled && sh[0][3] > 0.5f) ? 1.0f : 0.0f;
 
 		// The reflections: the GGX-prefiltered version of the cubemap that's drawn as the
@@ -8086,8 +8118,8 @@ void PrimarySurface::RenderDefaultBackground(bool drawCubeMap, bool drawCubeMapO
 	// An HDR cubemap's sun: its direction in the space of the skybox's rays, for its flare
 	// (PrepareHDRSunFlare()). viewMat maps the rays to the cubemap; this is the inverse.
 	{
-		float hdrAngX, hdrAngY, hdrAngZ, hdrIntensity;
-		const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(hdrAngX, hdrAngY, hdrAngZ, hdrIntensity);
+		HDRRegionSettings hdrSet;
+		const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(hdrSet);
 		if (renderCubeMap && hdr != nullptr && hdr->bHasSun)
 		{
 			Matrix4 inv = g_ShadertoyBuffer.viewMat;

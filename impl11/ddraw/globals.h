@@ -611,6 +611,16 @@ struct CubeMapData
 	// XWA's sun. The cubemap's sky lights the scene either way.
 	bool allRegionsHDRSunEnabled = true;
 	bool regionHDRSunEnabled[MAX_MISSION_REGIONS] = { true, true, true, true };
+	// AllRegionsHDRAmbientIntensity, RegionNHDRAmbientIntensity (mission .ini): for HDR cubemaps,
+	// multiplies the sky's light (the ambient and the reflections) but not the sun's: less than 1
+	// darkens the shadows of a bright sky (a nebula).
+	float allRegionsHDRAmbientIntensity = 1.0f;
+	float regionHDRAmbientIntensity[MAX_MISSION_REGIONS] = { 1, 1, 1, 1 };
+	// AllRegionsHDRAmbientSaturation, RegionNHDRAmbientSaturation (mission .ini): for HDR cubemaps,
+	// the saturation of the sky's ambient light: 1 is the sky's color, 0 is gray (the same
+	// brightness). The reflections keep the sky's color.
+	float allRegionsHDRAmbientSaturation = 1.0f;
+	float regionHDRAmbientSaturation[MAX_MISSION_REGIONS] = { 1, 1, 1, 1 };
 	// True when the cubemap is an HDR one; then its HDRInfo has its sun and its sky's light
 	bool allRegionsHDR = false;
 	bool regionHDR[MAX_MISSION_REGIONS] = { false, false, false, false };

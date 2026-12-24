@@ -2884,6 +2884,9 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 	g_CubeMaps.allRegionsEnableFlare = GetFileKeyValueInt(lines, "AllRegionsEnableFlare", 1) != 0;
 	// HDR cubemaps: their sun replaces XWA's
 	g_CubeMaps.allRegionsHDRSunEnabled = GetFileKeyValueInt(lines, "AllRegionsHDRSunEnabled", 1) != 0;
+	// HDR cubemaps: the strength and the saturation of the sky's light (not the sun's)
+	g_CubeMaps.allRegionsHDRAmbientIntensity = max(0.0f, GetFileKeyValueFloat(lines, "AllRegionsHDRAmbientIntensity", 1.0f));
+	g_CubeMaps.allRegionsHDRAmbientSaturation = max(0.0f, GetFileKeyValueFloat(lines, "AllRegionsHDRAmbientSaturation", 1.0f));
 
 	g_CubeMaps.allRegionsMipRes = GetFileKeyValueFloat(lines, "AllRegionsReflectionRes", 8.0f);
 	g_CubeMaps.allRegionsDiffuseMipLevel = FindMipLevel(g_CubeMaps.allRegionsTexRes, g_CubeMaps.allRegionsMipRes);
@@ -2916,6 +2919,10 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 	char* regionHDRIntensity[MAX_MISSION_REGIONS] = { "Region0HDRIntensity", "Region1HDRIntensity", "Region2HDRIntensity", "Region3HDRIntensity" };
 	char* regionEnableFlare[MAX_MISSION_REGIONS] = { "Region0EnableFlare", "Region1EnableFlare", "Region2EnableFlare", "Region3EnableFlare" };
 	char* regionHDRSunEnabled[MAX_MISSION_REGIONS] = { "Region0HDRSunEnabled", "Region1HDRSunEnabled", "Region2HDRSunEnabled", "Region3HDRSunEnabled" };
+	char* regionHDRAmbientIntensity[MAX_MISSION_REGIONS] = {
+		"Region0HDRAmbientIntensity", "Region1HDRAmbientIntensity", "Region2HDRAmbientIntensity", "Region3HDRAmbientIntensity" };
+	char* regionHDRAmbientSaturation[MAX_MISSION_REGIONS] = {
+		"Region0HDRAmbientSaturation", "Region1HDRAmbientSaturation", "Region2HDRAmbientSaturation", "Region3HDRAmbientSaturation" };
 	for (int i = 0; i < MAX_MISSION_REGIONS; i++)
 	{
 		g_CubeMaps.regionSpecular[i]   = GetFileKeyValueFloat(lines, regionSpecNames[i], 0.70f);
@@ -2941,6 +2948,8 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 		g_CubeMaps.regionHDRIntensity[i] = max(0.0f, GetFileKeyValueFloat(lines, regionHDRIntensity[i], g_CubeMaps.allRegionsHDRIntensity));
 		g_CubeMaps.regionEnableFlare[i] = GetFileKeyValueInt(lines, regionEnableFlare[i], g_CubeMaps.allRegionsEnableFlare ? 1 : 0) != 0;
 		g_CubeMaps.regionHDRSunEnabled[i] = GetFileKeyValueInt(lines, regionHDRSunEnabled[i], g_CubeMaps.allRegionsHDRSunEnabled ? 1 : 0) != 0;
+		g_CubeMaps.regionHDRAmbientIntensity[i] = max(0.0f, GetFileKeyValueFloat(lines, regionHDRAmbientIntensity[i], g_CubeMaps.allRegionsHDRAmbientIntensity));
+		g_CubeMaps.regionHDRAmbientSaturation[i] = max(0.0f, GetFileKeyValueFloat(lines, regionHDRAmbientSaturation[i], g_CubeMaps.allRegionsHDRAmbientSaturation));
 		g_CubeMaps.regionDiffuseMipLevel[i] = FindMipLevel(g_CubeMaps.regionTexRes[i], g_CubeMaps.regionMipRes[i]);
 	}
 }

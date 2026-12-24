@@ -834,6 +834,7 @@ void RenderEngineGlowHook(void *A4, int A8, void* textureSurface, uint32_t outer
 	Xwa3dRenderEngineGlow(A4, A8, textureSurface, outerColor, coreColor);
 }
 
+bool IsHDRCubeMapActive(); // PrimarySurface.cpp
 inline bool IsInMap(const std::map<int, bool>& map, int key)
 {
 	return (map.find(key) != map.end());
@@ -2457,6 +2458,23 @@ Vector2 g_SunEyeUVsVR[MAX_SUN_FLARES][2];
 // The skybox's mult_z_override: sends it (and the suns drawn with it) to "infinity"
 constexpr float SKYBOX_MULT_Z_OVERRIDE = 5000.0f;
 
+// Projects a metric point (SBSVertexShader's P, before its Z flip) into both eyes: uvs 0..1 in
+// each eye's buffer, x < -1000 when it's behind that eye
+static void ProjectMetricPointVR(const Vector3& P, Vector2 uvs[2])
+{
+	// The shader flips Z, then applies the view matrix and each eye's projection
+	const Vector4 Q(P.x, P.y, -P.z, 1.0f);
+	const Matrix4 proj[2] = { g_FullProjMatrixLeft, g_FullProjMatrixRight };
+	for (int eye = 0; eye < 2; eye++)
+	{
+		const Vector4 C = proj[eye] * g_VSMatrixCB.viewMat * Q;
+		if (C.w <= 1e-6f)
+			uvs[eye] = Vector2(-10000.0f, -10000.0f);
+		else
+			uvs[eye] = Vector2(0.5f + 0.5f * C.x / C.w, 0.5f - 0.5f * C.y / C.w);
+	}
+}
+
 /*
  * Projects a sun's centroid (ComputeCentroid(): the metric back-projection; in VR, its two Y flips,
  * one in backProjectMetric() and one in ComputeCentroid(), cancel out) into both
@@ -2477,17 +2495,24 @@ static void ProjectSunCentroidVR(const Vector3& centroid, bool bSkyBox, Vector2 
 		const float s = SKYBOX_MULT_Z_OVERRIDE / m.mr_cur_metric_scale;
 		P.x *= s; P.y *= s; P.z *= s;
 	}
-	// The shader flips Z, then applies the view matrix and each eye's projection
-	const Vector4 Q(P.x, P.y, -P.z, 1.0f);
-	const Matrix4 proj[2] = { g_FullProjMatrixLeft, g_FullProjMatrixRight };
-	for (int eye = 0; eye < 2; eye++)
+	ProjectMetricPointVR(P, uvs);
+}
+
+/*
+ * An HDR cubemap's sun in both eyes (its flare, PrepareHDRSunFlare()). dir: its direction in the
+ * space the skybox's rays are in (metric: X right, Y up, Z forward; the GPU's y_center already).
+ * In SteamVR, the cubemap is drawn on a quad at z_override = 65536 (RenderDefaultBackground()), so
+ * the sun is placed on it.
+ */
+void ProjectSunDirectionVR(const Vector3& dir, Vector2 uvs[2])
+{
+	if (dir.z <= 1e-6f)
 	{
-		const Vector4 C = proj[eye] * g_VSMatrixCB.viewMat * Q;
-		if (C.w <= 1e-6f)
-			uvs[eye] = Vector2(-10000.0f, -10000.0f);
-		else
-			uvs[eye] = Vector2(0.5f + 0.5f * C.x / C.w, 0.5f - 0.5f * C.y / C.w);
+		uvs[0] = uvs[1] = Vector2(-10000.0f, -10000.0f);
+		return;
 	}
+	const float k = 65536.0f / dir.z;
+	ProjectMetricPointVR(Vector3(dir.x * k, dir.y * k, dir.z * k), uvs);
 }
 
 /*
@@ -5052,6 +5077,11 @@ HRESULT Direct3DDevice::Execute(
 						// else: Unknown Explosion group!
 					}
 				}
+
+				// An HDR cubemap has its own sun, and its flare goes there (PrepareHDRSunFlare()): XWA's
+				// sun and its lens flares aren't drawn
+				if ((bIsSun || bIsLensFlare) && IsHDRCubeMapActive())
+					goto out;
 
 				// Capture the centroid of the current sun texture and store it.
 				// Sun Centroids appear to be around 50m away in metric 3D space

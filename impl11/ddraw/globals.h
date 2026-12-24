@@ -602,6 +602,10 @@ struct CubeMapData
 	// At 1, the sun is as bright as XWA's suns (pbr_lights_intensity).
 	float allRegionsHDRIntensity = 1.0f;
 	float regionHDRIntensity[MAX_MISSION_REGIONS] = { 1, 1, 1, 1 };
+	// AllRegionsEnableFlare, RegionNEnableFlare (mission .ini): 0 turns the sun flare off where the
+	// cubemap is drawn (any cubemap, HDR or not)
+	bool allRegionsEnableFlare = true;
+	bool regionEnableFlare[MAX_MISSION_REGIONS] = { true, true, true, true };
 	// True when the cubemap is an HDR one; then its HDRInfo has its sun and its sky's light
 	bool allRegionsHDR = false;
 	bool regionHDR[MAX_MISSION_REGIONS] = { false, false, false, false };

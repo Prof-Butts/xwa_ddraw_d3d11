@@ -2455,6 +2455,11 @@ static Vector3 g_HDRSunColor;           // Its color (linear: the irradiance on 
 // What the HDR cubemap's light is multiplied by: its sun, its ambient light (instead of AmbientInt)
 // and its reflections (instead of Specular). 0: no HDR cubemap.
 static float g_fHDRLightScale = 0.0f;
+// The HDR cubemap's sun in the view this frame, for its flare: RenderDefaultBackground() sets it
+// with the skybox's own matrix, PrepareHDRSunFlare() reads it. The direction is in the space of the
+// skybox's rays (metric: X right, Y up, Z forward).
+static bool g_bHDRSunInView = false;
+static Vector3 g_HDRSunViewDir;
 
 // The HDR cubemap that's drawn now, its rotation (Region<N>RotationX/Y/Z) and its HDRIntensity.
 // nullptr if the cubemap isn't an HDR one, or no cubemap is drawn (hangar, hyperspace).
@@ -2481,6 +2486,91 @@ static const HDRCubeMapInfo* GetActiveHDRCubeMap(float& angX, float& angY, float
 	angZ = g_CubeMaps.allRegionsAngZ;
 	intensity = g_CubeMaps.allRegionsHDRIntensity;
 	return &g_CubeMaps.allRegionsHDRInfo;
+}
+
+// True when an HDR cubemap is drawn now: XWA's sun isn't drawn then (Direct3DDevice.cpp)
+bool IsHDRCubeMapActive()
+{
+	float angX, angY, angZ, intensity;
+	return GetActiveHDRCubeMap(angX, angY, angZ, intensity) != nullptr;
+}
+
+void ProjectSunDirectionVR(const Vector3& dir, Vector2 uvs[2]); // Direct3DDevice.cpp
+
+// AllRegionsEnableFlare / Region<N>EnableFlare: the mission can turn the sun flare off where its
+// cubemap is drawn. Elsewhere (no cubemap in this region), the flare is on.
+static bool IsSunFlareEnabledByCubeMap()
+{
+	if (!g_config.EnableCubeMaps)
+		return true;
+	int region = 0;
+	if (RenderCubeMapInThisRegion(&region))
+		return g_CubeMaps.regionEnableFlare[region];
+	if (g_CubeMaps.bRenderAllRegions)
+		return g_CubeMaps.allRegionsEnableFlare;
+	return true;
+}
+
+/*
+ * An HDR cubemap's sun gets the sun flare, instead of XWA's sun (which isn't drawn): where the
+ * skybox shows it, with its color. Call it before deciding whether to draw the flare.
+ */
+static void PrepareHDRSunFlare()
+{
+	if (!g_bHDRSunInView || g_ShadertoyBuffer.SunFlareCount > 0)
+		return;
+	float angX, angY, angZ, intensity;
+	const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(angX, angY, angZ, intensity);
+	if (hdr == nullptr || !hdr->bHasSun)
+		return;
+
+	const Vector3& d = g_HDRSunViewDir;
+	if (g_bUseSteamVR)
+	{
+		extern Vector2 g_SunEyeUVsVR[MAX_SUN_FLARES][2];
+		Vector2* uvs = g_SunEyeUVsVR[0];
+		ProjectSunDirectionVR(d, uvs);
+		bool bVisible = false;
+		for (int eye = 0; eye < 2; eye++)
+		{
+			if (uvs[eye].x < 0.0f || uvs[eye].x > 1.0f || uvs[eye].y < 0.0f || uvs[eye].y > 1.0f)
+				uvs[eye] = Vector2(-10000.0f, -10000.0f); // Not in this eye: no flare there
+			else
+				bVisible = true;
+		}
+		if (!bVisible)
+			return;
+	}
+	else if (!g_bEnableVR)
+	{
+		// The inverse of RenderCubeMap() (ExternalHUDShaderCommon.h): its ray is (p.x, -p.y, FOVscale)
+		// with p = (2 * fragCoord - iResolution) / min(iResolution) + (0, y_center), and the
+		// flare's SunCoords are fragCoord (pixels)
+		if (d.z <= 1e-6f)
+			return;
+		const bool bExternalView = PlayerDataTable[*g_playerIndex].Camera.ExternalCamera;
+		const float W = g_fCurScreenWidth, H = g_fCurScreenHeight, m = min(W, H);
+		const float px = g_fFOVscale * d.x / d.z;
+		const float py = -g_fFOVscale * d.y / d.z - (bExternalView ? 0.0f : g_fYCenter);
+		const float X = 0.5f * (px * m + W), Y = 0.5f * (py * m + H);
+		if (X < 0.0f || X > W || Y < 0.0f || Y > H)
+			return;
+		g_ShadertoyBuffer.SunCoords[0].x = X;
+		g_ShadertoyBuffer.SunCoords[0].y = Y;
+		g_ShadertoyBuffer.SunCoords[0].z = 0.0f;
+		g_ShadertoyBuffer.VRmode = 0;
+	}
+	else
+		return; // DirectSBS isn't used
+
+	// The flare's color: the sun's, at full brightness (SunFlareShaderCommon.h tints it with it)
+	const float* c = hdr->sunColor;
+	const float maxC = max(c[0], max(c[1], c[2]));
+	if (maxC <= 0.0f)
+		return;
+	g_SunColors[0] = { c[0] / maxC, c[1] / maxC, c[2] / maxC, 1.0f };
+	g_iSunFlareCount = 1;
+	g_ShadertoyBuffer.SunFlareCount = 1;
 }
 
 // lightsIntensity: what XWA's suns are multiplied by (pbr_lights_intensity)
@@ -7967,6 +8057,25 @@ void PrimarySurface::RenderDefaultBackground(bool drawCubeMap, bool drawCubeMapO
 			Matrix4 viewMat = g_ShadertoyBuffer.viewMat;
 			g_ShadertoyBuffer.viewMat   = cubeMapRot * viewMat;
 			g_ShadertoyBuffer.secondMat = ovrCubeMapRot * viewMat;
+		}
+	}
+
+	// An HDR cubemap's sun: its direction in the space of the skybox's rays, for its flare
+	// (PrepareHDRSunFlare()). viewMat maps the rays to the cubemap; this is the inverse.
+	{
+		float hdrAngX, hdrAngY, hdrAngZ, hdrIntensity;
+		const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(hdrAngX, hdrAngY, hdrAngZ, hdrIntensity);
+		if (renderCubeMap && hdr != nullptr && hdr->bHasSun)
+		{
+			Matrix4 inv = g_ShadertoyBuffer.viewMat;
+			inv.invert();
+			const Vector4 d = inv * Vector4(hdr->sunDir[0], hdr->sunDir[1], hdr->sunDir[2], 0.0f);
+			const float len = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+			if (len > 0.0f)
+			{
+				g_HDRSunViewDir = Vector3(d.x / len, d.y / len, d.z / len);
+				g_bHDRSunInView = g_HDRSunViewDir.z > 0.0f;
+			}
 		}
 	}
 
@@ -14516,9 +14625,11 @@ HRESULT PrimarySurface::Flip(
 				RenderClouds();
 			}
 
-			// Render the sun flare (if applicable)
+			// Render the sun flare (if applicable). With an HDR cubemap, it's on its sun.
+			PrepareHDRSunFlare();
 			if (g_bReshadeEnabled && g_bProceduralSuns && !g_b3DSunPresent && !g_b3DSkydomePresent &&
 				g_ShadertoyBuffer.SunFlareCount > 0 && g_ShadertoyBuffer.flare_intensity > 0.01f &&
+				IsSunFlareEnabledByCubeMap() &&
 				(!g_bEnableVR || g_bUseSteamVR)) // Not in DirectSBS (unused)
 			{
 				// We need to set the blend state properly for Bloom, or else we might get
@@ -15157,6 +15268,7 @@ HRESULT PrimarySurface::Flip(
 				g_bHyperspaceEffectRenderedOnCurrentFrame = false;
 				g_bSwitchedToGUI = false;
 				g_ShadertoyBuffer.SunFlareCount = 0;
+				g_bHDRSunInView = false; // RenderDefaultBackground() sets it again
 				g_bPrevIsTargetHighlighted = g_bIsTargetHighlighted;
 				g_bIsTargetHighlighted = false;
 				g_bExecuteBufferLock = false;

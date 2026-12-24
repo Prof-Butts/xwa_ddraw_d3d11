@@ -802,6 +802,7 @@ namespace
 		if (fopen_s(&file, path.c_str(), "wt") != 0 || file == nullptr)
 			return false;
 		fprintf(file, "; Made by ddraw.dll from the .hdr files of this cubemap. Delete the cache folder to rebuild it.\n");
+		fprintf(file, "; The cache works without the .hdr files too (with the exposure it was made with).\n");
 		fprintf(file, "stamp = %s\n", stamp.c_str());
 		fprintf(file, "has_sun = %d\n", info.bHasSun ? 1 : 0);
 		fprintf(file, "sun_dir = %0.9g, %0.9g, %0.9g\n", info.sunDir[0], info.sunDir[1], info.sunDir[2]);
@@ -813,8 +814,10 @@ namespace
 		return fclose(file) == 0;
 	}
 
-	// Reads light.txt if its stamp matches and the rest of the cache is there
-	bool ReadCache(const std::string& cacheDir, const std::string& stamp, HDRCubeMapInfo& info)
+	// Reads light.txt if its stamp matches and the rest of the cache is there. An empty stamp
+	// accepts any (a cache without its .hdr files); storedStamp gets light.txt's.
+	bool ReadCache(const std::string& cacheDir, const std::string& stamp, HDRCubeMapInfo& info,
+		std::string* storedStamp = nullptr)
 	{
 		std::error_code ec;
 		if (!fs::exists(cacheDir + "\\light.dds", ec))
@@ -842,7 +845,11 @@ namespace
 			const char* value = line.c_str() + eq + 3;
 			int i = 0, sh = -1;
 			if (key == "stamp")
-				bStamp = stamp == value;
+			{
+				bStamp = stamp.empty() || stamp == value;
+				if (storedStamp != nullptr)
+					*storedStamp = value;
+			}
 			else if (key == "has_sun" && sscanf_s(value, "%d", &i) == 1)
 			{
 				r.bHasSun = i != 0;
@@ -977,30 +984,53 @@ namespace
 	}
 }
 
+// A cache without its .hdr files (ReadCache() checks that it's complete)
+static bool HasHDRCache(const std::string& path)
+{
+	std::error_code ec;
+	return fs::exists(path + "\\cache\\light.txt", ec);
+}
+
 bool IsHDRCubeMapFolder(const std::string& path)
 {
 	std::string faces[6];
-	return ListHDRFaces(path, faces);
+	return ListHDRFaces(path, faces) || HasHDRCache(path);
 }
 
 bool PrepareHDRCubeMap(const std::string& path, float exposure,
 	std::string& skyPath, std::string& lightDDSPath, HDRCubeMapInfo& info)
 {
-	std::string faces[6];
-	if (!ListHDRFaces(path, faces))
-	{
-		log_debug("[DBG] [PROF] [HDR] ERROR: %s doesn't have six .hdr faces (the digit before .hdr: 0..5)", path.c_str());
-		return false;
-	}
 	const std::string cacheDir = path + "\\cache";
 	skyPath = cacheDir + "\\sky";
 	lightDDSPath = cacheDir + "\\light.dds";
-	const std::string stamp = MakeStamp(faces, exposure);
 
-	if (ReadCache(cacheDir, stamp, info))
+	std::string faces[6];
+	if (!ListHDRFaces(path, faces))
+	{
+		// No .hdr files: the cache is used as it is (a cubemap distributed without them)
+		std::string storedStamp;
+		if (!HasHDRCache(path) || !ReadCache(cacheDir, "", info, &storedStamp))
+		{
+			log_debug("[DBG] [PROF] [HDR] ERROR: %s doesn't have six .hdr faces (the digit before .hdr: 0..5) or a complete cache", path.c_str());
+			return false;
+		}
+		int version = 0;
+		float cacheExposure = 1.0f;
+		if (sscanf_s(storedStamp.c_str(), "v%d exposure %f", &version, &cacheExposure) == 2)
+		{
+			log_debug("[DBG] [PROF] [HDR] %s: using its cache without .hdr files (v%d, exposure %0.3f)",
+				path.c_str(), version, cacheExposure);
+			if (fabs(cacheExposure - exposure) > 0.0001f)
+				log_debug("[DBG] [PROF] [HDR] HDRExposure %0.3f is ignored: changing it needs the .hdr files", exposure);
+		}
+		else
+			log_debug("[DBG] [PROF] [HDR] %s: using its cache without .hdr files", path.c_str());
+	}
+	else if (ReadCache(cacheDir, MakeStamp(faces, exposure), info))
 		log_debug("[DBG] [PROF] [HDR] %s: using its cache", path.c_str());
 	else
 	{
+		const std::string stamp = MakeStamp(faces, exposure);
 		log_debug("[DBG] [PROF] [HDR] %s: building its cache (exposure %0.3f)", path.c_str(), exposure);
 		bool ok = false;
 		try { ok = BuildCache(faces, cacheDir, skyPath, exposure, stamp, info); }

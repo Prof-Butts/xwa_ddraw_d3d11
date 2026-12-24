@@ -2882,6 +2882,8 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 	g_CubeMaps.allRegionsHDRIntensity = max(0.0f, GetFileKeyValueFloat(lines, "AllRegionsHDRIntensity", 1.0f));
 	// The sun flare, where the cubemap is drawn
 	g_CubeMaps.allRegionsEnableFlare = GetFileKeyValueInt(lines, "AllRegionsEnableFlare", 1) != 0;
+	// HDR cubemaps: their sun replaces XWA's
+	g_CubeMaps.allRegionsHDRSunEnabled = GetFileKeyValueInt(lines, "AllRegionsHDRSunEnabled", 1) != 0;
 
 	g_CubeMaps.allRegionsMipRes = GetFileKeyValueFloat(lines, "AllRegionsReflectionRes", 8.0f);
 	g_CubeMaps.allRegionsDiffuseMipLevel = FindMipLevel(g_CubeMaps.allRegionsTexRes, g_CubeMaps.allRegionsMipRes);
@@ -2913,6 +2915,7 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 	char* regionHDRExposure[MAX_MISSION_REGIONS] = { "Region0HDRExposure", "Region1HDRExposure", "Region2HDRExposure", "Region3HDRExposure" };
 	char* regionHDRIntensity[MAX_MISSION_REGIONS] = { "Region0HDRIntensity", "Region1HDRIntensity", "Region2HDRIntensity", "Region3HDRIntensity" };
 	char* regionEnableFlare[MAX_MISSION_REGIONS] = { "Region0EnableFlare", "Region1EnableFlare", "Region2EnableFlare", "Region3EnableFlare" };
+	char* regionHDRSunEnabled[MAX_MISSION_REGIONS] = { "Region0HDRSunEnabled", "Region1HDRSunEnabled", "Region2HDRSunEnabled", "Region3HDRSunEnabled" };
 	for (int i = 0; i < MAX_MISSION_REGIONS; i++)
 	{
 		g_CubeMaps.regionSpecular[i]   = GetFileKeyValueFloat(lines, regionSpecNames[i], 0.70f);
@@ -2937,6 +2940,7 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 		g_CubeMaps.regionHDRExposure[i] = max(0.0f, GetFileKeyValueFloat(lines, regionHDRExposure[i], g_CubeMaps.allRegionsHDRExposure));
 		g_CubeMaps.regionHDRIntensity[i] = max(0.0f, GetFileKeyValueFloat(lines, regionHDRIntensity[i], g_CubeMaps.allRegionsHDRIntensity));
 		g_CubeMaps.regionEnableFlare[i] = GetFileKeyValueInt(lines, regionEnableFlare[i], g_CubeMaps.allRegionsEnableFlare ? 1 : 0) != 0;
+		g_CubeMaps.regionHDRSunEnabled[i] = GetFileKeyValueInt(lines, regionHDRSunEnabled[i], g_CubeMaps.allRegionsHDRSunEnabled ? 1 : 0) != 0;
 		g_CubeMaps.regionDiffuseMipLevel[i] = FindMipLevel(g_CubeMaps.regionTexRes[i], g_CubeMaps.regionMipRes[i]);
 	}
 }

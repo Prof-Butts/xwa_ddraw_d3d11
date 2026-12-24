@@ -834,7 +834,7 @@ void RenderEngineGlowHook(void *A4, int A8, void* textureSurface, uint32_t outer
 	Xwa3dRenderEngineGlow(A4, A8, textureSurface, outerColor, coreColor);
 }
 
-bool IsHDRCubeMapActive(); // PrimarySurface.cpp
+bool IsHDRSunReplacingXWASun(); // PrimarySurface.cpp
 inline bool IsInMap(const std::map<int, bool>& map, int key)
 {
 	return (map.find(key) != map.end());
@@ -5078,9 +5078,9 @@ HRESULT Direct3DDevice::Execute(
 					}
 				}
 
-				// An HDR cubemap has its own sun, and its flare goes there (PrepareHDRSunFlare()): XWA's
-				// sun and its lens flares aren't drawn
-				if ((bIsSun || bIsLensFlare) && IsHDRCubeMapActive())
+				// An HDR cubemap's sun replaces XWA's (HDRSunEnabled), and the flare goes there
+				// (PrepareHDRSunFlare()): XWA's sun and its lens flares aren't drawn
+				if ((bIsSun || bIsLensFlare) && IsHDRSunReplacingXWASun())
 					goto out;
 
 				// Capture the centroid of the current sun texture and store it.

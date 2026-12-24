@@ -2460,10 +2460,14 @@ static float g_fHDRLightScale = 0.0f;
 // skybox's rays (metric: X right, Y up, Z forward).
 static bool g_bHDRSunInView = false;
 static Vector3 g_HDRSunViewDir;
+// True when the HDR cubemap's sun replaces XWA's this frame (UpdateHDRSun())
+static bool g_bHDRSunReplacesXWASun = false;
 
-// The HDR cubemap that's drawn now, its rotation (Region<N>RotationX/Y/Z) and its HDRIntensity.
-// nullptr if the cubemap isn't an HDR one, or no cubemap is drawn (hangar, hyperspace).
-static const HDRCubeMapInfo* GetActiveHDRCubeMap(float& angX, float& angY, float& angZ, float& intensity)
+// The HDR cubemap that's drawn now, its rotation (Region<N>RotationX/Y/Z), its HDRIntensity and
+// its HDRSunEnabled. nullptr if the cubemap isn't an HDR one, or no cubemap is drawn (hangar,
+// hyperspace).
+static const HDRCubeMapInfo* GetActiveHDRCubeMap(float& angX, float& angY, float& angZ, float& intensity,
+	bool* sunEnabled = nullptr)
 {
 	if (!g_config.EnableCubeMaps || g_HyperspacePhaseFSM != HS_INIT_ST ||
 		(g_playerInHangar != nullptr && *g_playerInHangar))
@@ -2477,6 +2481,8 @@ static const HDRCubeMapInfo* GetActiveHDRCubeMap(float& angX, float& angY, float
 		angY = g_CubeMaps.regionAngY[region];
 		angZ = g_CubeMaps.regionAngZ[region];
 		intensity = g_CubeMaps.regionHDRIntensity[region];
+		if (sunEnabled != nullptr)
+			*sunEnabled = g_CubeMaps.regionHDRSunEnabled[region];
 		return &g_CubeMaps.regionHDRInfo[region];
 	}
 	if (!g_CubeMaps.bRenderAllRegions || !g_CubeMaps.allRegionsHDR)
@@ -2485,14 +2491,26 @@ static const HDRCubeMapInfo* GetActiveHDRCubeMap(float& angX, float& angY, float
 	angY = g_CubeMaps.allRegionsAngY;
 	angZ = g_CubeMaps.allRegionsAngZ;
 	intensity = g_CubeMaps.allRegionsHDRIntensity;
+	if (sunEnabled != nullptr)
+		*sunEnabled = g_CubeMaps.allRegionsHDRSunEnabled;
 	return &g_CubeMaps.allRegionsHDRInfo;
 }
 
-// True when an HDR cubemap is drawn now: XWA's sun isn't drawn then (Direct3DDevice.cpp)
-bool IsHDRCubeMapActive()
+// True when the HDR cubemap's sun replaces XWA's: it has one, and HDRSunEnabled. Then XWA's sun
+// and its lens flares aren't drawn (Direct3DDevice.cpp), its light becomes the HDR sun
+// (UpdateHDRSun()) and the flare goes on the HDR sun (PrepareHDRSunFlare()). Not with the old skybox
+// orientation (use_default_skybox_orientation = 1), which maps the cubemap differently.
+static bool HDRSunReplacesXWASun(const HDRCubeMapInfo* hdr, bool sunEnabled)
+{
+	return hdr != nullptr && hdr->bHasSun && sunEnabled && g_CubeMaps.bUseNewOrientation;
+}
+
+bool IsHDRSunReplacingXWASun()
 {
 	float angX, angY, angZ, intensity;
-	return GetActiveHDRCubeMap(angX, angY, angZ, intensity) != nullptr;
+	bool sunEnabled = false;
+	const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(angX, angY, angZ, intensity, &sunEnabled);
+	return HDRSunReplacesXWASun(hdr, sunEnabled);
 }
 
 void ProjectSunDirectionVR(const Vector3& dir, Vector2 uvs[2]); // Direct3DDevice.cpp
@@ -2520,8 +2538,9 @@ static void PrepareHDRSunFlare()
 	if (!g_bHDRSunInView || g_ShadertoyBuffer.SunFlareCount > 0)
 		return;
 	float angX, angY, angZ, intensity;
-	const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(angX, angY, angZ, intensity);
-	if (hdr == nullptr || !hdr->bHasSun)
+	bool sunEnabled = false;
+	const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(angX, angY, angZ, intensity, &sunEnabled);
+	if (!HDRSunReplacesXWASun(hdr, sunEnabled))
 		return;
 
 	const Vector3& d = g_HDRSunViewDir;
@@ -2579,7 +2598,9 @@ static void UpdateHDRSun(float lightsIntensity)
 	g_iHDRSunLightIdx = -1;
 	g_fHDRLightScale = 0.0f;
 	float angX = 0, angY = 0, angZ = 0, intensity = 1.0f;
-	const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(angX, angY, angZ, intensity);
+	bool sunEnabled = false;
+	const HDRCubeMapInfo* hdr = GetActiveHDRCubeMap(angX, angY, angZ, intensity, &sunEnabled);
+	g_bHDRSunReplacesXWASun = HDRSunReplacesXWASun(hdr, sunEnabled);
 	if (hdr == nullptr)
 		return;
 
@@ -2603,8 +2624,8 @@ static void UpdateHDRSun(float lightsIntensity)
 	}
 
 	const int numLights = min(MAX_XWA_LIGHTS, *s_XwaGlobalLightsCount);
-	// The old skybox orientation (use_default_skybox_orientation = 1) maps the cubemap differently
-	if (!hdr->bHasSun || numLights <= 0 || !g_CubeMaps.bUseNewOrientation)
+	// HDRSunEnabled = 0 keeps XWA's sun
+	if (!g_bHDRSunReplacesXWASun || numLights <= 0)
 		return;
 
 	// XWA's sun: its brightest light that's tagged as a sun (TagXWALights()). Light-emitting
@@ -3093,9 +3114,11 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 				intensity = FLT_MAX;
 			}
 			// With an HDR cubemap, the light of a backdrop that's hidden (DisabledBackdrops) is
-			// turned off too: the HDR's sky has the scene's light
+			// turned off too: the HDR's sky has the scene's light. XWA's suns keep their light
+			// when they aren't replaced (HDRSunEnabled = 0).
 			else if (g_fHDRLightScale > 0.0f && i < MAX_XWA_LIGHTS && g_XWALightInfo[i].backdropKey >= 0 &&
-				IsBackdropDisabled(g_XWALightInfo[i].backdropKey))
+				IsBackdropDisabled(g_XWALightInfo[i].backdropKey) &&
+				(g_bHDRSunReplacesXWASun || !g_XWALightInfo[i].bIsSun))
 			{
 				g_ShadingSys_PSBuffer.LightColor[i].x = 0.0f;
 				g_ShadingSys_PSBuffer.LightColor[i].y = 0.0f;

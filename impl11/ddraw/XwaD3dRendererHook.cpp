@@ -2884,6 +2884,7 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 	g_CubeMaps.allRegionsHDRIntensity = max(0.0f, GetFileKeyValueFloat(lines, "AllRegionsHDRIntensity", 1.0f));
 	// The sun flare, where the cubemap is drawn
 	g_CubeMaps.allRegionsEnableFlare = GetFileKeyValueInt(lines, "AllRegionsEnableFlare", 1) != 0;
+	g_CubeMaps.allRegionsFlareSize = max(0.0f, GetFileKeyValueFloat(lines, "AllRegionsFlareSize", 1.0f));
 	// HDR cubemaps: their sun replaces XWA's
 	g_CubeMaps.allRegionsHDRSunEnabled = GetFileKeyValueInt(lines, "AllRegionsHDRSunEnabled", 1) != 0;
 	// HDR cubemaps: the strength and the saturation of the sky's light (not the sun's)
@@ -2922,6 +2923,7 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 		"Region0HDRSunThreshold", "Region1HDRSunThreshold", "Region2HDRSunThreshold", "Region3HDRSunThreshold" };
 	char* regionHDRIntensity[MAX_MISSION_REGIONS] = { "Region0HDRIntensity", "Region1HDRIntensity", "Region2HDRIntensity", "Region3HDRIntensity" };
 	char* regionEnableFlare[MAX_MISSION_REGIONS] = { "Region0EnableFlare", "Region1EnableFlare", "Region2EnableFlare", "Region3EnableFlare" };
+	char* regionFlareSize[MAX_MISSION_REGIONS] = { "Region0FlareSize", "Region1FlareSize", "Region2FlareSize", "Region3FlareSize" };
 	char* regionHDRSunEnabled[MAX_MISSION_REGIONS] = { "Region0HDRSunEnabled", "Region1HDRSunEnabled", "Region2HDRSunEnabled", "Region3HDRSunEnabled" };
 	char* regionHDRAmbientIntensity[MAX_MISSION_REGIONS] = {
 		"Region0HDRAmbientIntensity", "Region1HDRAmbientIntensity", "Region2HDRAmbientIntensity", "Region3HDRAmbientIntensity" };
@@ -2952,6 +2954,7 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 		g_CubeMaps.regionHDRSunThreshold[i] = max(0.0f, GetFileKeyValueFloat(lines, regionHDRSunThreshold[i], g_CubeMaps.allRegionsHDRSunThreshold));
 		g_CubeMaps.regionHDRIntensity[i] = max(0.0f, GetFileKeyValueFloat(lines, regionHDRIntensity[i], g_CubeMaps.allRegionsHDRIntensity));
 		g_CubeMaps.regionEnableFlare[i] = GetFileKeyValueInt(lines, regionEnableFlare[i], g_CubeMaps.allRegionsEnableFlare ? 1 : 0) != 0;
+		g_CubeMaps.regionFlareSize[i] = max(0.0f, GetFileKeyValueFloat(lines, regionFlareSize[i], g_CubeMaps.allRegionsFlareSize));
 		g_CubeMaps.regionHDRSunEnabled[i] = GetFileKeyValueInt(lines, regionHDRSunEnabled[i], g_CubeMaps.allRegionsHDRSunEnabled ? 1 : 0) != 0;
 		g_CubeMaps.regionHDRAmbientIntensity[i] = max(0.0f, GetFileKeyValueFloat(lines, regionHDRAmbientIntensity[i], g_CubeMaps.allRegionsHDRAmbientIntensity));
 		g_CubeMaps.regionHDRAmbientSaturation[i] = max(0.0f, GetFileKeyValueFloat(lines, regionHDRAmbientSaturation[i], g_CubeMaps.allRegionsHDRAmbientSaturation));

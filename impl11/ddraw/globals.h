@@ -611,6 +611,11 @@ struct CubeMapData
 	// cubemap is drawn (any cubemap, HDR or not)
 	bool allRegionsEnableFlare = true;
 	bool regionEnableFlare[MAX_MISSION_REGIONS] = { true, true, true, true };
+	// AllRegionsFlareSize, RegionNFlareSize (mission .ini): the size of the sun flare (its
+	// horizontal flare and its bokeh) where the cubemap is drawn (any cubemap, HDR or not).
+	// 1: normal, 0.5: half the size, 0: no flare.
+	float allRegionsFlareSize = 1.0f;
+	float regionFlareSize[MAX_MISSION_REGIONS] = { 1, 1, 1, 1 };
 	// AllRegionsHDRSunEnabled, RegionNHDRSunEnabled (mission .ini): for HDR cubemaps, 1 replaces
 	// XWA's sun with the cubemap's (its light and its flare, and XWA's sun isn't drawn); 0 keeps
 	// XWA's sun. The cubemap's sky lights the scene either way.

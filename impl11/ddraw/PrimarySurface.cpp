@@ -2541,6 +2541,20 @@ static bool IsSunFlareEnabledByCubeMap()
 	return true;
 }
 
+// AllRegionsFlareSize / Region<N>FlareSize: the size of the sun flare where the mission's cubemap
+// is drawn (1 elsewhere). 0: no flare.
+static float GetSunFlareSizeFromCubeMap()
+{
+	if (!g_config.EnableCubeMaps)
+		return 1.0f;
+	int region = 0;
+	if (RenderCubeMapInThisRegion(&region))
+		return g_CubeMaps.regionFlareSize[region];
+	if (g_CubeMaps.bRenderAllRegions)
+		return g_CubeMaps.allRegionsFlareSize;
+	return 1.0f;
+}
+
 /*
  * An HDR cubemap's sun gets the sun flare, instead of XWA's sun (which isn't drawn): where the
  * skybox shows it, with its color. Call it before deciding whether to draw the flare.
@@ -14682,9 +14696,10 @@ HRESULT PrimarySurface::Flip(
 
 			// Render the sun flare (if applicable). With an HDR cubemap, it's on its sun.
 			PrepareHDRSunFlare();
+			g_ShadertoyBuffer.flare_size = GetSunFlareSizeFromCubeMap();
 			if (g_bReshadeEnabled && g_bProceduralSuns && !g_b3DSunPresent && !g_b3DSkydomePresent &&
 				g_ShadertoyBuffer.SunFlareCount > 0 && g_ShadertoyBuffer.flare_intensity > 0.01f &&
-				IsSunFlareEnabledByCubeMap() &&
+				IsSunFlareEnabledByCubeMap() && g_ShadertoyBuffer.flare_size > 0.0f &&
 				(!g_bEnableVR || g_bUseSteamVR)) // Not in DirectSBS (unused)
 			{
 				// We need to set the blend state properly for Bloom, or else we might get

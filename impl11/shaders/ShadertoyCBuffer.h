@@ -26,4 +26,8 @@ cbuffer ConstantBuffer : register(b7)
 	// 272 bytes
 	matrix secondMat;
 	// 336 bytes
+	// The sun flare's size (FlareSize): its horizontal flare and its bokeh. 1: normal
+	float flare_size;
+	float3 st_unused;
+	// 352 bytes
 };

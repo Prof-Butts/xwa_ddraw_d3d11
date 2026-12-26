@@ -292,6 +292,11 @@ struct ShadertoyCBuffer {
 	// 272 bytes
 	Matrix4 secondMat;
 	// 336 bytes
+	// The sun flare's size (FlareSize in the mission's [SkyBoxes]): its horizontal flare and its
+	// bokeh. 1: normal, 0.5: half the size.
+	float flare_size;
+	float st_unused[3];
+	// 352 bytes
 };
 
 typedef struct OPTMeshTransformCBufferStruct {

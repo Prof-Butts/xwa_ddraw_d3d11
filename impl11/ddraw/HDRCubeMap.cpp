@@ -48,12 +48,11 @@ namespace
 	// The sun's disk: the blocks within SUN_MAX_ANGLE of the brightest one that are at least
 	// SUN_THRESHOLD as bright. Everything within SUN_EDGE_TEXELS past them is removed too: the
 	// blocks that the disk's edge only partly covers are below the threshold, and they left a
-	// bright ring around the removed disk. It's only a sun if it has at least SUN_MIN_FRACTION of
-	// the sky's light.
+	// bright ring around the removed disk. It's only a sun if it has at least HDRSunThreshold of
+	// the sky's light (HDRCacheSettings::sunThreshold).
 	constexpr double SUN_MAX_ANGLE = 10.0; // deg
 	constexpr double SUN_THRESHOLD = 0.05;
 	constexpr double SUN_EDGE_TEXELS = 2.0;
-	constexpr double SUN_MIN_FRACTION = 0.05;
 	// The sun's disk: its full-resolution texels above this fraction of its peak
 	constexpr double SUN_DISK_THRESHOLD = 0.5;
 	constexpr double PI = 3.14159265358979323846;
@@ -415,7 +414,8 @@ namespace
 		float diskThreshold = 0.0f;    // Luminance
 	};
 
-	void AnalyzeBlocks(const FaceBlocks faces[6], std::vector<float> sky[6], HDRCubeMapInfo& info, SunSearch& search)
+	void AnalyzeBlocks(const FaceBlocks faces[6], std::vector<float> sky[6], HDRCubeMapInfo& info, SunSearch& search,
+		float sunThreshold)
 	{
 		const int L = faces[0].blocks;
 		const size_t N = (size_t)L * L;
@@ -446,7 +446,7 @@ namespace
 			sky[f] = faces[f].rgb;
 
 		// The brightest block, and all the light
-		size_t peakK = 0;
+		size_t peakK = 0, peakFullK = 0;
 		float peakLum = -1.0f, peakFull = 0.0f;
 		double total = 0;
 		for (int f = 0; f < 6; f++)
@@ -459,7 +459,11 @@ namespace
 					peakLum = lum;
 					peakK = f * N + n;
 				}
-				peakFull = std::max(peakFull, faces[f].peak[n]);
+				if (faces[f].peak[n] > peakFull)
+				{
+					peakFull = faces[f].peak[n];
+					peakFullK = f * N + n;
+				}
 			}
 		const float* peakDir = &dirs[3 * peakK];
 
@@ -525,7 +529,7 @@ namespace
 		const double sunEnergy = Luminance(sunColor);
 		const double dirLen = sqrt(sunDir[0] * sunDir[0] + sunDir[1] * sunDir[1] + sunDir[2] * sunDir[2]);
 		info.sunEnergyFraction = total > 0 ? (float)(sunEnergy / total) : 0.0f;
-		info.bHasSun = info.sunEnergyFraction >= SUN_MIN_FRACTION && dirLen > 0;
+		info.bHasSun = info.sunEnergyFraction >= sunThreshold && dirLen > 0;
 
 		if (info.bHasSun)
 		{
@@ -568,9 +572,17 @@ namespace
 			for (int i = 0; i < 3; i++)
 				info.skySH[b][i] = (float)(acc[b][i] * band[b]);
 
-		log_debug("[DBG] [PROF] [HDR] Peak block %0.1f (texel %0.1f), all the light %0.4f (lum * sr), sun %0.1f%% (min %0.0f%%), removed %0.2f deg across, sky behind it %0.4f, %0.4f, %0.4f",
-			peakLum, peakFull, total, 100.0 * info.sunEnergyFraction, 100.0 * SUN_MIN_FRACTION,
+		log_debug("[DBG] [PROF] [HDR] Peak block %0.1f (texel %0.1f), all the light %0.4f (lum * sr), sun %0.2f%% (HDRSunThreshold %0.2f%%), removed %0.2f deg across, sky behind it %0.4f, %0.4f, %0.4f",
+			peakLum, peakFull, total, 100.0 * info.sunEnergyFraction, 100.0 * sunThreshold,
 			2.0 * sunAngle * 180.0 / PI, ring[0], ring[1], ring[2]);
+		// The sun candidate is the brightest block (an average): a small sun can lose to a large
+		// bright area. Then its brightest texel is somewhere else, and no threshold finds it.
+		const float* fullDir = &dirs[3 * peakFullK];
+		const double fullCos = fullDir[0] * peakDir[0] + fullDir[1] * peakDir[1] + fullDir[2] * peakDir[2];
+		if (fullCos < sunCos)
+			log_debug("[DBG] [PROF] [HDR] The brightest texel (%0.1f, dir %0.4f, %0.4f, %0.4f) is %0.1f deg from the sun candidate (dir %0.4f, %0.4f, %0.4f)",
+				peakFull, fullDir[0], fullDir[1], fullDir[2], acos(std::max(-1.0, std::min(1.0, fullCos))) * 180.0 / PI,
+				peakDir[0], peakDir[1], peakDir[2]);
 	}
 
 	// ---------------------------------------------------------------------------------------
@@ -780,12 +792,20 @@ namespace
 		return ok;
 	}
 
+	// HDRSunThreshold's default: it isn't in the stamp, so the caches made before it stay valid
+	constexpr float DEFAULT_SUN_THRESHOLD = 0.05f;
+
 	// What the cache was made from: when it changes, the cache is rebuilt
-	std::string MakeStamp(const std::string faces[6], float exposure)
+	std::string MakeStamp(const std::string faces[6], const HDRCacheSettings& settings)
 	{
 		char buf[96];
-		sprintf_s(buf, "v%d exposure %0.4f", CACHE_VERSION, exposure);
+		sprintf_s(buf, "v%d exposure %0.4f", CACHE_VERSION, settings.exposure);
 		std::string stamp = buf;
+		if (fabs(settings.sunThreshold - DEFAULT_SUN_THRESHOLD) > 0.00005f)
+		{
+			sprintf_s(buf, " sun %0.4f", settings.sunThreshold);
+			stamp += buf;
+		}
 		for (int f = 0; f < 6; f++)
 		{
 			struct _stat64 st = {};
@@ -875,8 +895,9 @@ namespace
 	}
 
 	bool BuildCache(const std::string faces[6], const std::string& cacheDir, const std::string& skyDir,
-		float exposure, const std::string& stamp, HDRCubeMapInfo& info)
+		const HDRCacheSettings& settings, const std::string& stamp, HDRCubeMapInfo& info)
 	{
+		const float exposure = settings.exposure;
 		const auto t0 = Clock::now();
 		std::error_code ec;
 		fs::create_directories(skyDir, ec);
@@ -921,7 +942,7 @@ namespace
 		std::vector<float> sky[6];
 		SunSearch search;
 		info = HDRCubeMapInfo();
-		AnalyzeBlocks(blocks, sky, info, search);
+		AnalyzeBlocks(blocks, sky, info, search, settings.sunThreshold);
 		const int L = blocks[0].blocks;
 		const int size = blocks[0].size;
 		for (int f = 0; f < 6; f++)
@@ -997,9 +1018,10 @@ bool IsHDRCubeMapFolder(const std::string& path)
 	return ListHDRFaces(path, faces) || HasHDRCache(path);
 }
 
-bool PrepareHDRCubeMap(const std::string& path, float exposure,
+bool PrepareHDRCubeMap(const std::string& path, const HDRCacheSettings& settings,
 	std::string& skyPath, std::string& lightDDSPath, HDRCubeMapInfo& info)
 {
+	const float exposure = settings.exposure;
 	const std::string cacheDir = path + "\\cache";
 	skyPath = cacheDir + "\\sky";
 	lightDDSPath = cacheDir + "\\light.dds";
@@ -1016,24 +1038,31 @@ bool PrepareHDRCubeMap(const std::string& path, float exposure,
 		}
 		int version = 0;
 		float cacheExposure = 1.0f;
+		float cacheSunThreshold = DEFAULT_SUN_THRESHOLD;
+		const size_t sunPos = storedStamp.find(" sun ");
+		if (sunPos != std::string::npos)
+			sscanf_s(storedStamp.c_str() + sunPos, " sun %f", &cacheSunThreshold);
 		if (sscanf_s(storedStamp.c_str(), "v%d exposure %f", &version, &cacheExposure) == 2)
 		{
-			log_debug("[DBG] [PROF] [HDR] %s: using its cache without .hdr files (v%d, exposure %0.3f)",
-				path.c_str(), version, cacheExposure);
+			log_debug("[DBG] [PROF] [HDR] %s: using its cache without .hdr files (v%d, exposure %0.3f, sun threshold %0.4f)",
+				path.c_str(), version, cacheExposure, cacheSunThreshold);
 			if (fabs(cacheExposure - exposure) > 0.0001f)
 				log_debug("[DBG] [PROF] [HDR] HDRExposure %0.3f is ignored: changing it needs the .hdr files", exposure);
+			if (fabs(cacheSunThreshold - settings.sunThreshold) > 0.00005f)
+				log_debug("[DBG] [PROF] [HDR] HDRSunThreshold %0.4f is ignored: changing it needs the .hdr files", settings.sunThreshold);
 		}
 		else
 			log_debug("[DBG] [PROF] [HDR] %s: using its cache without .hdr files", path.c_str());
 	}
-	else if (ReadCache(cacheDir, MakeStamp(faces, exposure), info))
+	else if (ReadCache(cacheDir, MakeStamp(faces, settings), info))
 		log_debug("[DBG] [PROF] [HDR] %s: using its cache", path.c_str());
 	else
 	{
-		const std::string stamp = MakeStamp(faces, exposure);
-		log_debug("[DBG] [PROF] [HDR] %s: building its cache (exposure %0.3f)", path.c_str(), exposure);
+		const std::string stamp = MakeStamp(faces, settings);
+		log_debug("[DBG] [PROF] [HDR] %s: building its cache (exposure %0.3f, sun threshold %0.4f)",
+			path.c_str(), exposure, settings.sunThreshold);
 		bool ok = false;
-		try { ok = BuildCache(faces, cacheDir, skyPath, exposure, stamp, info); }
+		try { ok = BuildCache(faces, cacheDir, skyPath, settings, stamp, info); }
 		catch (...) { log_debug("[DBG] [PROF] [HDR] ERROR: out of memory"); }
 		if (!ok)
 			return false;

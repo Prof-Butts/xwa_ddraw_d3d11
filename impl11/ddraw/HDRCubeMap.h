@@ -13,8 +13,8 @@
  * shadows: it lights the ships as a directional light instead, like XWA's sun.
  *
  * The cache can be distributed without the .hdr files: a cubemap folder that has only the cache
- * works like the original HDR cubemap (but its HDRExposure is fixed: it's the one the cache was
- * made with).
+ * works like the original HDR cubemap (but its HDRExposure and HDRSunThreshold are fixed: they're
+ * the ones the cache was made with).
  * The plan: c:\temp\hdr-cubemap-plan.md
  */
 #include <string>
@@ -36,13 +36,23 @@ struct HDRCubeMapInfo
 	float skySH[9][3] = {};
 };
 
+// The mission's settings that the cache is made with: changing them rebuilds it
+struct HDRCacheSettings
+{
+	// HDRExposure: multiplies the sky before it's clamped to 1 in the JPGs (it doesn't change the
+	// lighting)
+	float exposure = 1.0f;
+	// HDRSunThreshold: the brightest spot is a sun if it has at least this share of the sky's
+	// light (0..1). 0: always a sun; more than 1: never.
+	float sunThreshold = 0.05f;
+};
+
 // True if path is a folder with six .hdr faces, or (without them) a complete cache
 bool IsHDRCubeMapFolder(const std::string& path);
 
 // Makes sure that path's cache is up to date (builds it if it's missing or stale) and reads it.
-// Without .hdr files, the cache is used as it is. exposure multiplies the sky before it's clamped
-// to 1 in the JPGs (it doesn't change the lighting). skyPath: the folder with the six JPGs, for
+// Without .hdr files, the cache is used as it is. skyPath: the folder with the six JPGs, for
 // LoadCubeMap(); lightDDSPath: light.dds. false if the cache couldn't be built or read (the reason
 // is logged).
-bool PrepareHDRCubeMap(const std::string& path, float exposure,
+bool PrepareHDRCubeMap(const std::string& path, const HDRCacheSettings& settings,
 	std::string& skyPath, std::string& lightDDSPath, HDRCubeMapInfo& info);

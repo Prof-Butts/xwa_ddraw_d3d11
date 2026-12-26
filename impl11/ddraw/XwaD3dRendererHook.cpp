@@ -2608,7 +2608,7 @@ static bool PrefilterCubeMap(ID3D11Device* device, ID3D11DeviceContext* context,
 /// prefSRV aren't null, its GGX-prefiltered version (see PrefilterCubeMap()). illumBoost
 /// applies to both.
 /// When path has six .hdr faces, the faces come from its cache of JPGs, made from the .hdr
-/// files with hdrExposure (see HDRCubeMap.h); then *bHDR_out is true and *hdrInfo_out has the
+/// files with hdrSettings (see HDRCubeMap.h); then *bHDR_out is true and *hdrInfo_out has the
 /// sun and the sky's light. The SH and the prefiltered cubemap then come from the cache too:
 /// the sky without its sun, which lights the ships as XWA's sun instead.
 /// </summary>
@@ -2621,7 +2621,7 @@ bool LoadCubeMap(const std::string path,
 	float illumBoost = 1.0f,
 	ID3D11Texture2D** prefTex = nullptr,
 	ID3D11ShaderResourceView** prefSRV = nullptr,
-	float hdrExposure = 1.0f,
+	const HDRCacheSettings& hdrSettings = HDRCacheSettings(),
 	bool* bHDR_out = nullptr,
 	HDRCubeMapInfo* hdrInfo_out = nullptr)
 {
@@ -2649,7 +2649,7 @@ bool LoadCubeMap(const std::string path,
 	const bool bHDR = IsHDRCubeMapFolder(path);
 	if (bHDR)
 	{
-		if (!PrepareHDRCubeMap(path, hdrExposure, facesPath, hdrLightDDSPath, hdrInfo))
+		if (!PrepareHDRCubeMap(path, hdrSettings, facesPath, hdrLightDDSPath, hdrInfo))
 			return false;
 		if (bHDR_out != nullptr)
 			*bHDR_out = true;
@@ -2878,6 +2878,8 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 	g_CubeMaps.allRegionsIllumBoost = max(0.0f, GetFileKeyValueFloat(lines, "AllRegionsIllumBoost", 1.0f));
 	// HDR cubemaps: the exposure of the sky that's displayed
 	g_CubeMaps.allRegionsHDRExposure = max(0.0f, GetFileKeyValueFloat(lines, "AllRegionsHDRExposure", 1.0f));
+	// HDR cubemaps: the share of the sky's light that makes its brightest spot a sun
+	g_CubeMaps.allRegionsHDRSunThreshold = max(0.0f, GetFileKeyValueFloat(lines, "AllRegionsHDRSunThreshold", 0.05f));
 	// HDR cubemaps: the strength of their light (the sun, the ambient and the reflections)
 	g_CubeMaps.allRegionsHDRIntensity = max(0.0f, GetFileKeyValueFloat(lines, "AllRegionsHDRIntensity", 1.0f));
 	// The sun flare, where the cubemap is drawn
@@ -2916,6 +2918,8 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 	char* regionMipRes[MAX_MISSION_REGIONS] = { "Region0ReflectionRes", "Region1ReflectionRes", "Region2ReflectionRes", "Region3ReflectionRes" };
 	char* regionIllumBoost[MAX_MISSION_REGIONS] = { "Region0IllumBoost", "Region1IllumBoost", "Region2IllumBoost", "Region3IllumBoost" };
 	char* regionHDRExposure[MAX_MISSION_REGIONS] = { "Region0HDRExposure", "Region1HDRExposure", "Region2HDRExposure", "Region3HDRExposure" };
+	char* regionHDRSunThreshold[MAX_MISSION_REGIONS] = {
+		"Region0HDRSunThreshold", "Region1HDRSunThreshold", "Region2HDRSunThreshold", "Region3HDRSunThreshold" };
 	char* regionHDRIntensity[MAX_MISSION_REGIONS] = { "Region0HDRIntensity", "Region1HDRIntensity", "Region2HDRIntensity", "Region3HDRIntensity" };
 	char* regionEnableFlare[MAX_MISSION_REGIONS] = { "Region0EnableFlare", "Region1EnableFlare", "Region2EnableFlare", "Region3EnableFlare" };
 	char* regionHDRSunEnabled[MAX_MISSION_REGIONS] = { "Region0HDRSunEnabled", "Region1HDRSunEnabled", "Region2HDRSunEnabled", "Region3HDRSunEnabled" };
@@ -2945,6 +2949,7 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 		// Defaults to the boost of all the regions
 		g_CubeMaps.regionIllumBoost[i] = max(0.0f, GetFileKeyValueFloat(lines, regionIllumBoost[i], g_CubeMaps.allRegionsIllumBoost));
 		g_CubeMaps.regionHDRExposure[i] = max(0.0f, GetFileKeyValueFloat(lines, regionHDRExposure[i], g_CubeMaps.allRegionsHDRExposure));
+		g_CubeMaps.regionHDRSunThreshold[i] = max(0.0f, GetFileKeyValueFloat(lines, regionHDRSunThreshold[i], g_CubeMaps.allRegionsHDRSunThreshold));
 		g_CubeMaps.regionHDRIntensity[i] = max(0.0f, GetFileKeyValueFloat(lines, regionHDRIntensity[i], g_CubeMaps.allRegionsHDRIntensity));
 		g_CubeMaps.regionEnableFlare[i] = GetFileKeyValueInt(lines, regionEnableFlare[i], g_CubeMaps.allRegionsEnableFlare ? 1 : 0) != 0;
 		g_CubeMaps.regionHDRSunEnabled[i] = GetFileKeyValueInt(lines, regionHDRSunEnabled[i], g_CubeMaps.allRegionsHDRSunEnabled ? 1 : 0) != 0;
@@ -3067,7 +3072,8 @@ void LoadMissionCubeMaps()
 				&allRegionsCubeTexture, &g_CubeMaps.allRegionsSRV, &g_CubeMaps.allRegionsDiffuseMipLevel,
 				g_CubeMaps.allRegionsSH, g_CubeMaps.allRegionsIllumBoost,
 				&g_CubeMaps.allRegionsPrefTex, &g_CubeMaps.allRegionsPrefSRV,
-				g_CubeMaps.allRegionsHDRExposure, &g_CubeMaps.allRegionsHDR, &g_CubeMaps.allRegionsHDRInfo);
+				HDRCacheSettings{ g_CubeMaps.allRegionsHDRExposure, g_CubeMaps.allRegionsHDRSunThreshold },
+				&g_CubeMaps.allRegionsHDR, &g_CubeMaps.allRegionsHDRInfo);
 
 		if (allRegionsIllumPath.size() > 0)
 			g_CubeMaps.bAllRegionsIllum = LoadCubeMap(allRegionsIllumPath,
@@ -3088,7 +3094,8 @@ void LoadMissionCubeMaps()
 					&cubeTextures[i], &g_CubeMaps.regionSRV[i], &g_CubeMaps.regionDiffuseMipLevel[i],
 					g_CubeMaps.regionSH[i], g_CubeMaps.regionIllumBoost[i],
 					&g_CubeMaps.regionPrefTex[i], &g_CubeMaps.regionPrefSRV[i],
-					g_CubeMaps.regionHDRExposure[i], &g_CubeMaps.regionHDR[i], &g_CubeMaps.regionHDRInfo[i]);
+					HDRCacheSettings{ g_CubeMaps.regionHDRExposure[i], g_CubeMaps.regionHDRSunThreshold[i] },
+					&g_CubeMaps.regionHDR[i], &g_CubeMaps.regionHDRInfo[i]);
 
 			if (regionIllumPath[i].size() > 0)
 				g_CubeMaps.bRenderIllumInThisRegion[i] = LoadCubeMap(regionIllumPath[i],

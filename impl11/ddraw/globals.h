@@ -597,6 +597,11 @@ struct CubeMapData
 	// It doesn't change the lighting. See HDRCubeMap.h.
 	float allRegionsHDRExposure = 1.0f;
 	float regionHDRExposure[MAX_MISSION_REGIONS] = { 1, 1, 1, 1 };
+	// AllRegionsHDRSunThreshold, RegionNHDRSunThreshold (mission .ini): for HDR cubemaps, the
+	// brightest spot is a sun if it has at least this share of the sky's light (0.05: 5%). 0
+	// always finds a sun, more than 1 never. Applied when the cache is made (at mission load).
+	float allRegionsHDRSunThreshold = 0.05f;
+	float regionHDRSunThreshold[MAX_MISSION_REGIONS] = { 0.05f, 0.05f, 0.05f, 0.05f };
 	// AllRegionsHDRIntensity, RegionNHDRIntensity (mission .ini): how bright an HDR cubemap's light
 	// is: its sun, its ambient light and its reflections together, so they keep the HDR's ratio.
 	// At 1, the sun is as bright as XWA's suns (pbr_lights_intensity).

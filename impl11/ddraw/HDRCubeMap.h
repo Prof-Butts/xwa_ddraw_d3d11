@@ -1,21 +1,22 @@
 #pragma once
 /*
- * HDR cubemaps: a cubemap folder with six Radiance .hdr faces (instead of JPGs) drives the lighting.
- * The .hdr files are converted once into a cache next to them, and rebuilt when they (or the
+ * HDR cubemaps: a cubemap folder whose hdr subfolder has six Radiance .hdr faces drives the
+ * lighting. The .hdr files are converted once into a cache, and it's rebuilt when they (or the
  * settings) change:
  *
- *   <cubemap>\cache\sky\*.jpg    what's displayed: exposed, clamped, sRGB. Each one has its .hdr
+ *   <cubemap>\hdr\*.hdr          the six faces (the digit before .hdr orders them: 0..5)
+ *   <cubemap>\*.jpg              what's displayed: exposed, clamped, sRGB. Each one has its .hdr
  *                                face's name (Name_Right.0.hdr -> Name_Right.0.jpg).
- *   <cubemap>\cache\light.dds    the sky without its sun, 256x256 per face, RGBA16F with mips: the
+ *   <cubemap>\hdr\light.dds      the sky without its sun, 256x256 per face, RGBA16F with mips: the
  *                                source of the prefiltered reflections
- *   <cubemap>\cache\light.txt    the sun (direction, color, size) and the sky's SH without it
+ *   <cubemap>\hdr\light.txt      the sun (direction, color, size) and the sky's SH without it
  *
  * The sun is taken out of the sky's lighting because the SH ambient and the reflections have no
  * shadows: it lights the ships as a directional light instead, like XWA's sun.
  *
- * The cache can be distributed without the .hdr files: a cubemap folder that has only the cache
- * works like the original HDR cubemap (but its HDRExposure and HDRSunThreshold are fixed: they're
- * the ones the cache was made with).
+ * The cache can be distributed without the .hdr files: a cubemap folder with the six JPGs and
+ * hdr\light.dds and hdr\light.txt works like the original HDR cubemap (but its HDRExposure and
+ * HDRSunThreshold are fixed: they're the ones the cache was made with).
  * The plan: c:\temp\hdr-cubemap-plan.md
  */
 #include <string>
@@ -48,12 +49,12 @@ struct HDRCacheSettings
 	float sunThreshold = 0.05f;
 };
 
-// True if path is a folder with six .hdr faces, or (without them) a complete cache
+// True if path's hdr subfolder has six .hdr faces, or (without them) a cache
 bool IsHDRCubeMapFolder(const std::string& path);
 
 // Makes sure that path's cache is up to date (builds it if it's missing or stale) and reads it.
-// Without .hdr files, the cache is used as it is. skyPath: the folder with the six JPGs, for
-// LoadCubeMap(); lightDDSPath: light.dds. false if the cache couldn't be built or read (the reason
+// Without .hdr files, the cache is used as it is. skyPath: the folder with the six JPGs (path
+// itself), for LoadCubeMap(); lightDDSPath: hdr\light.dds. false if the cache couldn't be built or read (the reason
 // is logged).
 bool PrepareHDRCubeMap(const std::string& path, const HDRCacheSettings& settings,
 	std::string& skyPath, std::string& lightDDSPath, HDRCubeMapInfo& info);

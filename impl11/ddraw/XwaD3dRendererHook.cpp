@@ -2607,10 +2607,11 @@ static bool PrefilterCubeMap(ID3D11Device* device, ID3D11DeviceContext* context,
 /// cubemap's spherical-harmonic irradiance (see ComputeCubeMapSH()), and when prefTex and
 /// prefSRV aren't null, its GGX-prefiltered version (see PrefilterCubeMap()). illumBoost
 /// applies to both.
-/// When path has six .hdr faces, the faces come from its cache of JPGs, made from the .hdr
-/// files with hdrSettings (see HDRCubeMap.h); then *bHDR_out is true and *hdrInfo_out has the
-/// sun and the sky's light. The SH and the prefiltered cubemap then come from the cache too:
-/// the sky without its sun, which lights the ships as XWA's sun instead.
+/// When path is an HDR cubemap (six .hdr faces in its hdr subfolder), the faces are the JPGs that
+/// are made in path from the .hdr files with hdrSettings (see HDRCubeMap.h); then *bHDR_out is
+/// true and *hdrInfo_out has the sun and the sky's light. The SH and the prefiltered cubemap then
+/// come from hdr\light.txt and hdr\light.dds: the sky without its sun, which lights the ships as
+/// XWA's sun instead.
 /// </summary>
 bool LoadCubeMap(const std::string path,
 	const float mipResolution, float* texResolution,

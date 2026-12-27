@@ -2822,10 +2822,10 @@ bool LoadCubeMap(const std::string path,
 			if (SUCCEEDED(hr))
 				PrefilterCubeMap(device, context, lightTex.Get(), lightSRV.Get(), 1.0f, prefTex, prefSRV);
 			else
-				log_debug("[DBG] [PROF] [HDR] ERROR: can't load %s: 0x%x, the reflections use the cubemap's mips",
+				log_debug("[DBG] [CUBE] ERROR: can't load %s: 0x%x, the reflections use the cubemap's mips",
 					hdrLightDDSPath.c_str(), hr);
 		}
-		log_debug("[DBG] [PROF] [HDR] The light comes from the cache: SH %s, prefiltered %s",
+		log_debug("[DBG] [CUBE] The light comes from the cache: SH %s, prefiltered %s",
 			sh_out != nullptr ? "yes" : "no", (prefSRV != nullptr && *prefSRV != nullptr) ? "yes" : "no");
 		return true;
 	}

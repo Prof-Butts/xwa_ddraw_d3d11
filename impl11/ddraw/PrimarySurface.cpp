@@ -2648,7 +2648,7 @@ static void UpdateHDRSun(float lightsIntensity)
 		s_lastAmbient = g_fHDRAmbientIntensity;
 		s_lastSaturation = g_fHDRAmbientSaturation;
 		const float a = g_fHDRLightScale * g_fHDRAmbientIntensity * 0.282095f;
-		log_debug("[DBG] [PROF] [HDR] Light scale %0.3f: HDRIntensity %0.3f, lights intensity %0.3f, sun %0.4f; "
+		log_debug("[DBG] [CUBE] Light scale %0.3f: HDRIntensity %0.3f, lights intensity %0.3f, sun %0.4f; "
 			"the sun's light %0.3f, %0.3f, %0.3f, the sky's average %0.4f, %0.4f, %0.4f "
 			"(HDRAmbientIntensity %0.3f, HDRAmbientSaturation %0.3f)",
 			g_fHDRLightScale, intensity, lightsIntensity, sunLum,

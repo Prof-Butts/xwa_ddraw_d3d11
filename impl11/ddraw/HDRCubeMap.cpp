@@ -515,7 +515,7 @@ namespace
 		int x = 0, y = 0;
 		if (sscanf_s(fields.c_str(), "%63s %d %d", side, (unsigned)sizeof(side), &x, &y) != 3)
 		{
-			log_debug("[DBG] [PROF] [HDR] ERROR: %s: \"%s\" isn't \"Side, PixelX, PixelY\"", path.c_str(), line.c_str());
+			log_debug("[DBG] [CUBE] ERROR: %s: \"%s\" isn't \"Side, PixelX, PixelY\"", path.c_str(), line.c_str());
 			return true;
 		}
 		int face = -1;
@@ -526,7 +526,7 @@ namespace
 				face = f;
 		if (face < 0)
 		{
-			log_debug("[DBG] [PROF] [HDR] ERROR: %s: the side \"%s\" isn't Right, Left, Top, Bottom, Front, Back or 0..5",
+			log_debug("[DBG] [CUBE] ERROR: %s: the side \"%s\" isn't Right, Left, Top, Bottom, Front, Back or 0..5",
 				path.c_str(), side);
 			return true;
 		}
@@ -598,7 +598,7 @@ namespace
 			const int size = faces[loc.face].size;
 			if (loc.x < 0 || loc.y < 0 || loc.x >= size || loc.y >= size)
 			{
-				log_debug("[DBG] [PROF] [HDR] ERROR: sun_location.txt: the pixel %d, %d is outside the %s face (%dx%d): the sun is found in the sky instead",
+				log_debug("[DBG] [CUBE] ERROR: sun_location.txt: the pixel %d, %d is outside the %s face (%dx%d): the sun is found in the sky instead",
 					loc.x, loc.y, SIDE_NAMES[loc.face], size, size);
 				bLocation = false;
 			}
@@ -652,11 +652,11 @@ namespace
 					bg /= bgW;
 				// The whole sky's average (total is luminance * sr)
 				const double skyAvg = total / (4.0 * PI);
-				log_debug("[DBG] [PROF] [HDR] sun_location.txt: %s (%d), pixel %d, %d of %dx%d: dir %0.4f, %0.4f, %0.4f, brightest texel near it %0.4g (its block %0.4g), the sky around it %0.4g, the whole sky %0.4g",
+				log_debug("[DBG] [CUBE] sun_location.txt: %s (%d), pixel %d, %d of %dx%d: dir %0.4f, %0.4f, %0.4f, brightest texel near it %0.4g (its block %0.4g), the sky around it %0.4g, the whole sky %0.4g",
 					SIDE_NAMES[loc.face], loc.face, loc.x, loc.y, size, size, centerDir[0], centerDir[1], centerDir[2], sunTexel, peakLum, bg, skyAvg);
 				if (sunTexel <= SUN_LOCATION_MIN_CONTRAST * std::max(bg, skyAvg) || sunTexel <= 0.0f)
 				{
-					log_debug("[DBG] [PROF] [HDR] ERROR: sun_location.txt: nothing there is %0.0fx as bright as the sky around it and the whole sky: the sun is found in the sky instead",
+					log_debug("[DBG] [CUBE] ERROR: sun_location.txt: nothing there is %0.0fx as bright as the sky around it and the whole sky: the sun is found in the sky instead",
 						SUN_LOCATION_MIN_CONTRAST);
 					bLocation = false;
 					for (int i = 0; i < 3; i++)
@@ -821,11 +821,11 @@ namespace
 				info.skySH[b][i] = (float)(acc[b][i] * band[b]);
 
 		if (bLocation)
-			log_debug("[DBG] [PROF] [HDR] Sun block %0.4g (sky's brightest texel %0.1f), all the light %0.4f (lum * sr), sun %0.2f%% (sun_location.txt: HDRSunThreshold isn't used), removed %0.2f deg across, sky behind it %0.4f, %0.4f, %0.4f",
+			log_debug("[DBG] [CUBE] Sun block %0.4g (sky's brightest texel %0.1f), all the light %0.4f (lum * sr), sun %0.2f%% (sun_location.txt: HDRSunThreshold isn't used), removed %0.2f deg across, sky behind it %0.4f, %0.4f, %0.4f",
 				peakLum, peakFull, total, 100.0 * info.sunEnergyFraction,
 				2.0 * sunAngle * 180.0 / PI, ring[0], ring[1], ring[2]);
 		else
-			log_debug("[DBG] [PROF] [HDR] Peak block %0.1f (texel %0.1f), all the light %0.4f (lum * sr), sun %0.2f%% (HDRSunThreshold %0.2f%%), removed %0.2f deg across, sky behind it %0.4f, %0.4f, %0.4f",
+			log_debug("[DBG] [CUBE] Peak block %0.1f (texel %0.1f), all the light %0.4f (lum * sr), sun %0.2f%% (HDRSunThreshold %0.2f%%), removed %0.2f deg across, sky behind it %0.4f, %0.4f, %0.4f",
 				peakLum, peakFull, total, 100.0 * info.sunEnergyFraction, 100.0 * sunThreshold,
 				2.0 * sunAngle * 180.0 / PI, ring[0], ring[1], ring[2]);
 		// The sun candidate is the brightest block (an average): a small sun can lose to a large
@@ -834,7 +834,7 @@ namespace
 		const float* fullDir = &dirs[3 * peakFullK];
 		const double fullCos = fullDir[0] * peakDir[0] + fullDir[1] * peakDir[1] + fullDir[2] * peakDir[2];
 		if (!bLocation && fullCos < sunCos)
-			log_debug("[DBG] [PROF] [HDR] The brightest texel (%0.1f, dir %0.4f, %0.4f, %0.4f) is %0.1f deg from the sun candidate (dir %0.4f, %0.4f, %0.4f)",
+			log_debug("[DBG] [CUBE] The brightest texel (%0.1f, dir %0.4f, %0.4f, %0.4f) is %0.1f deg from the sun candidate (dir %0.4f, %0.4f, %0.4f)",
 				peakFull, fullDir[0], fullDir[1], fullDir[2], acos(std::max(-1.0, std::min(1.0, fullCos))) * 180.0 / PI,
 				peakDir[0], peakDir[1], peakDir[2]);
 	}
@@ -1187,12 +1187,12 @@ namespace
 		{
 			if (!blocks[f].error.empty())
 			{
-				log_debug("[DBG] [PROF] [HDR] ERROR: %s: %s", faces[f].c_str(), blocks[f].error.c_str());
+				log_debug("[DBG] [CUBE] ERROR: %s: %s", faces[f].c_str(), blocks[f].error.c_str());
 				return false;
 			}
 			if (blocks[f].size != blocks[0].size)
 			{
-				log_debug("[DBG] [PROF] [HDR] ERROR: the faces aren't all the same size (%d, %d)", blocks[0].size, blocks[f].size);
+				log_debug("[DBG] [CUBE] ERROR: the faces aren't all the same size (%d, %d)", blocks[0].size, blocks[f].size);
 				return false;
 			}
 		}
@@ -1241,7 +1241,7 @@ namespace
 		for (int f = 0; f < 6; f++)
 			if (!errors[f].empty())
 			{
-				log_debug("[DBG] [PROF] [HDR] ERROR: %s: %s", faces[f].c_str(), errors[f].c_str());
+				log_debug("[DBG] [CUBE] ERROR: %s: %s", faces[f].c_str(), errors[f].c_str());
 				return false;
 			}
 		for (int f = 0; f < 6; f++)
@@ -1250,15 +1250,15 @@ namespace
 
 		if (!WriteLightDDS(hdrDir + "\\light.dds", sky, L))
 		{
-			log_debug("[DBG] [PROF] [HDR] ERROR: can't write %s\\light.dds", hdrDir.c_str());
+			log_debug("[DBG] [CUBE] ERROR: can't write %s\\light.dds", hdrDir.c_str());
 			return false;
 		}
 		if (!WriteLightTxt(hdrDir + "\\light.txt", stamp, info))
 		{
-			log_debug("[DBG] [PROF] [HDR] ERROR: can't write %s\\light.txt", hdrDir.c_str());
+			log_debug("[DBG] [CUBE] ERROR: can't write %s\\light.txt", hdrDir.c_str());
 			return false;
 		}
-		log_debug("[DBG] [PROF] [HDR] Cache built in %0.2f s (blocks %0.2f, sun + SH %0.2f, JPGs %0.2f): faces %dx%d, light %dx%d",
+		log_debug("[DBG] [CUBE] Cache built in %0.2f s (blocks %0.2f, sun + SH %0.2f, JPGs %0.2f): faces %dx%d, light %dx%d",
 			Seconds(t0), t1, t2 - t1, t3 - t2, size, size, L, L);
 		return true;
 	}
@@ -1314,7 +1314,7 @@ bool PrepareHDRCubeMap(const std::string& path, const HDRCacheSettings& settings
 		std::string storedStamp;
 		if (!HasHDRCache(path) || !ReadCache(hdrDir, skyPath, "", info, &storedStamp, nullptr))
 		{
-			log_debug("[DBG] [PROF] [HDR] ERROR: %s doesn't have six .hdr faces (the digit before .hdr: 0..5) or a complete cache "
+			log_debug("[DBG] [CUBE] ERROR: %s doesn't have six .hdr faces (the digit before .hdr: 0..5) or a complete cache "
 				"(%s\\light.txt and light.dds, and only the six faces' JPGs in %s)", hdrDir.c_str(), hdrDir.c_str(), path.c_str());
 			return false;
 		}
@@ -1326,46 +1326,46 @@ bool PrepareHDRCubeMap(const std::string& path, const HDRCacheSettings& settings
 			sscanf_s(storedStamp.c_str() + sunPos, " sun %f", &cacheSunThreshold);
 		if (sscanf_s(storedStamp.c_str(), "v%d exposure %f", &version, &cacheExposure) == 2)
 		{
-			log_debug("[DBG] [PROF] [HDR] %s: using its cache without .hdr files (v%d, exposure %0.3f, sun threshold %0.4f)",
+			log_debug("[DBG] [CUBE] %s: using its cache without .hdr files (v%d, exposure %0.3f, sun threshold %0.4f)",
 				path.c_str(), version, cacheExposure, cacheSunThreshold);
 			if (fabs(cacheExposure - exposure) > 0.0001f)
-				log_debug("[DBG] [PROF] [HDR] HDRExposure %0.3f is ignored: changing it needs the .hdr files", exposure);
+				log_debug("[DBG] [CUBE] HDRExposure %0.3f is ignored: changing it needs the .hdr files", exposure);
 			if (fabs(cacheSunThreshold - settings.sunThreshold) > 0.00005f)
-				log_debug("[DBG] [PROF] [HDR] HDRSunThreshold %0.4f is ignored: changing it needs the .hdr files", settings.sunThreshold);
+				log_debug("[DBG] [CUBE] HDRSunThreshold %0.4f is ignored: changing it needs the .hdr files", settings.sunThreshold);
 		}
 		else
-			log_debug("[DBG] [PROF] [HDR] %s: using its cache without .hdr files", path.c_str());
+			log_debug("[DBG] [CUBE] %s: using its cache without .hdr files", path.c_str());
 		// The cache has the sun it was made with
 		char locStamp[64] = {};
 		if (loc.valid)
 			sprintf_s(locStamp, " loc %d %d %d ", loc.face, loc.x, loc.y);
 		if (bLocationFile && (!loc.valid || (storedStamp + " ").find(locStamp) == std::string::npos))
-			log_debug("[DBG] [PROF] [HDR] sun_location.txt is ignored: changing the sun needs the .hdr files");
+			log_debug("[DBG] [CUBE] sun_location.txt is ignored: changing the sun needs the .hdr files");
 	}
 	else if (ReadCache(hdrDir, skyPath, MakeStamp(faces, settings, loc), info, nullptr, jpgNames))
-		log_debug("[DBG] [PROF] [HDR] %s: using its cache", path.c_str());
+		log_debug("[DBG] [CUBE] %s: using its cache", path.c_str());
 	else
 	{
 		const std::string stamp = MakeStamp(faces, settings, loc);
 		if (loc.valid)
-			log_debug("[DBG] [PROF] [HDR] %s: building its cache (exposure %0.3f, the sun from sun_location.txt)",
+			log_debug("[DBG] [CUBE] %s: building its cache (exposure %0.3f, the sun from sun_location.txt)",
 				path.c_str(), exposure);
 		else
-			log_debug("[DBG] [PROF] [HDR] %s: building its cache (exposure %0.3f, sun threshold %0.4f)",
+			log_debug("[DBG] [CUBE] %s: building its cache (exposure %0.3f, sun threshold %0.4f)",
 				path.c_str(), exposure, settings.sunThreshold);
 		bool ok = false;
 		try { ok = BuildCache(faces, hdrDir, skyPath, settings, loc, stamp, info); }
-		catch (...) { log_debug("[DBG] [PROF] [HDR] ERROR: out of memory"); }
+		catch (...) { log_debug("[DBG] [CUBE] ERROR: out of memory"); }
 		if (!ok)
 			return false;
 	}
 
 	const float* d = info.sunDir;
 	const float* c = info.sunColor;
-	log_debug("[DBG] [PROF] [HDR] Sun: %s, dir %0.4f, %0.4f, %0.4f, color %0.4g, %0.4g, %0.4g, %0.1f%% of the light, disk %0.6f sr (%0.2f deg across)",
+	log_debug("[DBG] [CUBE] Sun: %s, dir %0.4f, %0.4f, %0.4f, color %0.4g, %0.4g, %0.4g, %0.1f%% of the light, disk %0.6f sr (%0.2f deg across)",
 		info.bHasSun ? "yes" : "no", d[0], d[1], d[2], c[0], c[1], c[2], 100.0f * info.sunEnergyFraction,
 		info.sunSolidAngle, 2.0 * sqrt(info.sunSolidAngle / PI) * 180.0 / PI);
-	log_debug("[DBG] [PROF] [HDR] Sky without the sun: average light %0.4f, %0.4f, %0.4f",
+	log_debug("[DBG] [CUBE] Sky without the sun: average light %0.4f, %0.4f, %0.4f",
 		info.skySH[0][0] * 0.282095f, info.skySH[0][1] * 0.282095f, info.skySH[0][2] * 0.282095f);
 	return true;
 }

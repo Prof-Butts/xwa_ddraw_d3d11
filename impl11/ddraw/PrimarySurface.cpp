@@ -5111,12 +5111,22 @@ void PrimarySurface::DeferredPass()
 		if (renderIllumCubeMapInThisRegion) cubeMapMipLevel = g_CubeMaps.regionIllumDiffuseMipLevel[region];
 	}
 
-	// An HDR cubemap: its ambient light and its reflections get the scale of its sun (SetLights()),
-	// instead of AmbientInt and Specular, times HDRAmbientIntensity
+	// An HDR cubemap: in the new PBR shading, its ambient light and its reflections get the scale of
+	// its sun (SetLights()), instead of AmbientInt and Specular, times HDRAmbientIntensity. The
+	// legacy shading uses AmbientInt and Specular as blend amounts (0..1) with the displayed sky
+	// (PBRAddCommon.h), not as the sky's brightness: it keeps them, times HDRAmbientIntensity.
 	if (g_fHDRLightScale > 0.0f)
 	{
-		cubeMapAmbientInt = g_fHDRLightScale * g_fHDRAmbientIntensity;
-		cubeMapSpecular   = g_fHDRLightScale * g_fHDRAmbientIntensity;
+		if (IsPBRShadingV2Active())
+		{
+			cubeMapAmbientInt = g_fHDRLightScale * g_fHDRAmbientIntensity;
+			cubeMapSpecular   = g_fHDRLightScale * g_fHDRAmbientIntensity;
+		}
+		else
+		{
+			cubeMapAmbientInt *= g_fHDRAmbientIntensity;
+			cubeMapSpecular   *= g_fHDRAmbientIntensity;
+		}
 	}
 
 	const bool bInHyperspace = (g_HyperspacePhaseFSM != HS_INIT_ST);

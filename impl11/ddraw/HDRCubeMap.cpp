@@ -57,7 +57,43 @@ namespace
 	constexpr double SUN_DISK_THRESHOLD = 0.5;
 	constexpr double PI = 3.14159265358979323846;
 
-	const char* FACE_NAMES[6] = { "Right", "Left", "Top", "Bottom", "Front", "Back" };
+	// A face's JPG in the cache: its .hdr file's name, with .jpg (it keeps the digit before the
+	// extension that orders the faces)
+	std::string SkyJPGName(const std::string& hdrFace)
+	{
+		return fs::path(hdrFace).stem().string() + ".jpg";
+	}
+
+	// True if skyDir has exactly the six faces' JPGs: the ones named in jpgNames, or (nullptr: a
+	// cache without its .hdr files) six JPGs with the digits 0..5 before the extension, like
+	// ListFiles() wants
+	bool HasSkyJPGs(const std::string& skyDir, const std::string* jpgNames)
+	{
+		std::error_code ec;
+		if (jpgNames != nullptr)
+		{
+			for (int f = 0; f < 6; f++)
+				if (!fs::exists(skyDir + "\\" + jpgNames[f], ec))
+					return false;
+		}
+		bool seen[6] = {};
+		int files = 0;
+		for (fs::directory_iterator it(skyDir, ec), end; !ec && it != end; it.increment(ec))
+		{
+			if (!it->is_regular_file(ec))
+				continue;
+			files++;
+			const std::string name = it->path().filename().string();
+			const size_t dot = name.find_last_of('.');
+			if (dot == std::string::npos || dot == 0 || _stricmp(name.c_str() + dot, ".jpg") != 0)
+				return false;
+			const int key = name[dot - 1] - '0';
+			if (key < 0 || key > 5 || seen[key])
+				return false;
+			seen[key] = true;
+		}
+		return !ec && files == 6;
+	}
 
 	using Clock = std::chrono::steady_clock;
 	double Seconds(Clock::time_point t0) { return std::chrono::duration<double>(Clock::now() - t0).count(); }
@@ -835,16 +871,16 @@ namespace
 	}
 
 	// Reads light.txt if its stamp matches and the rest of the cache is there. An empty stamp
-	// accepts any (a cache without its .hdr files); storedStamp gets light.txt's.
+	// accepts any (a cache without its .hdr files); storedStamp gets light.txt's. jpgNames: the
+	// six JPGs that the .hdr files make (SkyJPGName()), nullptr without the .hdr files.
 	bool ReadCache(const std::string& cacheDir, const std::string& stamp, HDRCubeMapInfo& info,
-		std::string* storedStamp = nullptr)
+		std::string* storedStamp, const std::string* jpgNames)
 	{
 		std::error_code ec;
 		if (!fs::exists(cacheDir + "\\light.dds", ec))
 			return false;
-		for (int f = 0; f < 6; f++)
-			if (!fs::exists(cacheDir + "\\sky\\" + FACE_NAMES[f] + "." + std::to_string(f) + ".jpg", ec))
-				return false;
+		if (!HasSkyJPGs(cacheDir + "\\sky", jpgNames))
+			return false;
 
 		FILE* file = nullptr;
 		if (fopen_s(&file, (cacheDir + "\\light.txt").c_str(), "rt") != 0 || file == nullptr)
@@ -969,7 +1005,7 @@ namespace
 						if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
 							errors[f] = "can't create the WIC factory";
 						else
-							WriteSkyFace(factory.Get(), faces[f], f, skyDir + "\\" + FACE_NAMES[f] + "." + std::to_string(f) + ".jpg",
+							WriteSkyFace(factory.Get(), faces[f], f, skyDir + "\\" + SkyJPGName(faces[f]),
 								exposure, search, solidAngles[f], errors[f]);
 					}
 					catch (...) { errors[f] = "out of memory"; }
@@ -1026,12 +1062,16 @@ bool PrepareHDRCubeMap(const std::string& path, const HDRCacheSettings& settings
 	skyPath = cacheDir + "\\sky";
 	lightDDSPath = cacheDir + "\\light.dds";
 
-	std::string faces[6];
-	if (!ListHDRFaces(path, faces))
+	std::string faces[6], jpgNames[6];
+	const bool bHDRFaces = ListHDRFaces(path, faces);
+	if (bHDRFaces)
+		for (int f = 0; f < 6; f++)
+			jpgNames[f] = SkyJPGName(faces[f]);
+	if (!bHDRFaces)
 	{
 		// No .hdr files: the cache is used as it is (a cubemap distributed without them)
 		std::string storedStamp;
-		if (!HasHDRCache(path) || !ReadCache(cacheDir, "", info, &storedStamp))
+		if (!HasHDRCache(path) || !ReadCache(cacheDir, "", info, &storedStamp, nullptr))
 		{
 			log_debug("[DBG] [PROF] [HDR] ERROR: %s doesn't have six .hdr faces (the digit before .hdr: 0..5) or a complete cache", path.c_str());
 			return false;
@@ -1054,7 +1094,7 @@ bool PrepareHDRCubeMap(const std::string& path, const HDRCacheSettings& settings
 		else
 			log_debug("[DBG] [PROF] [HDR] %s: using its cache without .hdr files", path.c_str());
 	}
-	else if (ReadCache(cacheDir, MakeStamp(faces, settings), info))
+	else if (ReadCache(cacheDir, MakeStamp(faces, settings), info, nullptr, jpgNames))
 		log_debug("[DBG] [PROF] [HDR] %s: using its cache", path.c_str());
 	else
 	{

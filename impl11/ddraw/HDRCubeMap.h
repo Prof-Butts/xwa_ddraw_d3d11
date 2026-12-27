@@ -4,7 +4,8 @@
  * The .hdr files are converted once into a cache next to them, and rebuilt when they (or the
  * settings) change:
  *
- *   <cubemap>\cache\sky\Right.0.jpg ... Back.5.jpg   what's displayed: exposed, clamped, sRGB
+ *   <cubemap>\cache\sky\*.jpg    what's displayed: exposed, clamped, sRGB. Each one has its .hdr
+ *                                face's name (Name_Right.0.hdr -> Name_Right.0.jpg).
  *   <cubemap>\cache\light.dds    the sky without its sun, 256x256 per face, RGBA16F with mips: the
  *                                source of the prefiltered reflections
  *   <cubemap>\cache\light.txt    the sun (direction, color, size) and the sky's SH without it

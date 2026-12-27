@@ -463,8 +463,82 @@ namespace
 		float diskThreshold = 0.0f;    // Luminance
 	};
 
+	// hdr\sun_location.txt: where the cubemap's author put the sun
+	struct SunLocation
+	{
+		bool valid = false;
+		int face = 0, x = 0, y = 0;    // The .hdr face (0..5) and its pixel (from the top-left corner)
+	};
+
+	const char* SIDE_NAMES[6] = { "Right", "Left", "Top", "Bottom", "Front", "Back" };
+
+	// The sun's center, with sun_location.txt: the block with the brightest texel this close to
+	// the author's pixel. That texel must be SUN_LOCATION_MIN_CONTRAST times as bright as the sky
+	// just past the largest disk (SUN_MAX_ANGLE .. + 2 deg, its average) and as the whole sky's
+	// average, or there's no sun there: a texel, not a block's average, so a sun a few texels wide
+	// isn't diluted by its block. The disk's blocks must be that much brighter than the sky around
+	// it too.
+	constexpr double SUN_LOCATION_SEARCH_ANGLE = 1.0; // deg
+	constexpr double SUN_LOCATION_MIN_CONTRAST = 10.0;
+
+	// Reads sun_location.txt: one line "Side, PixelX, PixelY" (Side: a face's name or 0..5). Empty
+	// lines and lines that start with ; or # are skipped. false if the file isn't there; loc.valid
+	// is false if it can't be read (the reason is logged).
+	bool ReadSunLocation(const std::string& path, SunLocation& loc)
+	{
+		loc = SunLocation();
+		FILE* file = nullptr;
+		if (fopen_s(&file, path.c_str(), "rt") != 0 || file == nullptr)
+			return false;
+		char buf[256];
+		std::string line;
+		while (fgets(buf, sizeof(buf), file))
+		{
+			line = buf;
+			const size_t first = line.find_first_not_of(" \t\r\n");
+			if (first == std::string::npos || line[first] == ';' || line[first] == '#')
+			{
+				line.clear();
+				continue;
+			}
+			break;
+		}
+		fclose(file);
+		while (!line.empty() && (line.back() == '\n' || line.back() == '\r'))
+			line.pop_back();
+
+		std::string fields = line;
+		for (char& ch : fields)
+			if (ch == ',')
+				ch = ' ';
+		char side[64] = {};
+		int x = 0, y = 0;
+		if (sscanf_s(fields.c_str(), "%63s %d %d", side, (unsigned)sizeof(side), &x, &y) != 3)
+		{
+			log_debug("[DBG] [PROF] [HDR] ERROR: %s: \"%s\" isn't \"Side, PixelX, PixelY\"", path.c_str(), line.c_str());
+			return true;
+		}
+		int face = -1;
+		if (side[0] >= '0' && side[0] <= '5' && side[1] == 0)
+			face = side[0] - '0';
+		for (int f = 0; f < 6 && face < 0; f++)
+			if (_stricmp(side, SIDE_NAMES[f]) == 0)
+				face = f;
+		if (face < 0)
+		{
+			log_debug("[DBG] [PROF] [HDR] ERROR: %s: the side \"%s\" isn't Right, Left, Top, Bottom, Front, Back or 0..5",
+				path.c_str(), side);
+			return true;
+		}
+		loc.valid = true;
+		loc.face = face;
+		loc.x = x;
+		loc.y = y;
+		return true;
+	}
+
 	void AnalyzeBlocks(const FaceBlocks faces[6], std::vector<float> sky[6], HDRCubeMapInfo& info, SunSearch& search,
-		float sunThreshold)
+		float sunThreshold, const SunLocation& loc)
 	{
 		const int L = faces[0].blocks;
 		const size_t N = (size_t)L * L;
@@ -514,18 +588,128 @@ namespace
 					peakFullK = f * N + n;
 				}
 			}
-		const float* peakDir = &dirs[3 * peakK];
+		// The sun's center: the brightest block, or the author's pixel (sun_location.txt)
+		float centerDir[3] = { dirs[3 * peakK], dirs[3 * peakK + 1], dirs[3 * peakK + 2] };
+		bool bLocation = loc.valid;
+		double bg = 0; // With sun_location.txt: the sky around the sun (luminance)
+		size_t diskK = peakK; // The disk's center block
+		if (bLocation)
+		{
+			const int size = faces[loc.face].size;
+			if (loc.x < 0 || loc.y < 0 || loc.x >= size || loc.y >= size)
+			{
+				log_debug("[DBG] [PROF] [HDR] ERROR: sun_location.txt: the pixel %d, %d is outside the %s face (%dx%d): the sun is found in the sky instead",
+					loc.x, loc.y, SIDE_NAMES[loc.face], size, size);
+				bLocation = false;
+			}
+			else
+			{
+				double d[3];
+				FaceDir(loc.face, 2.0 * (loc.x + 0.5) / size - 1.0, 2.0 * (loc.y + 0.5) / size - 1.0, d);
+				const double len = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+				for (int i = 0; i < 3; i++)
+					centerDir[i] = (float)(d[i] / len);
+				// The sun's block: the one with the brightest texel near the pixel (or the nearest block)
+				const double searchCos = cos(SUN_LOCATION_SEARCH_ANGLE * PI / 180.0);
+				double bestCos = -2.0;
+				size_t nearestK = 0;
+				float sunTexel = -1.0f;
+				for (size_t k = 0; k < 6 * N; k++)
+				{
+					const double cosA = dirs[3 * k] * centerDir[0] + dirs[3 * k + 1] * centerDir[1] + dirs[3 * k + 2] * centerDir[2];
+					if (cosA > bestCos)
+					{
+						bestCos = cosA;
+						nearestK = k;
+					}
+					if (cosA >= searchCos && faces[k / N].peak[k % N] > sunTexel)
+					{
+						sunTexel = faces[k / N].peak[k % N];
+						diskK = k;
+					}
+				}
+				if (sunTexel < 0.0f)
+				{
+					diskK = nearestK;
+					sunTexel = faces[nearestK / N].peak[nearestK % N];
+				}
+				// The disk's brightness: that block's average
+				peakLum = Luminance(&faces[diskK / N].rgb[3 * (diskK % N)]);
+				// The sky around it
+				const double bgInCos = cos(SUN_MAX_ANGLE * PI / 180.0);
+				const double bgOutCos = cos((SUN_MAX_ANGLE + 2.0) * PI / 180.0);
+				double bgW = 0;
+				for (size_t k = 0; k < 6 * N; k++)
+				{
+					const double cosA = dirs[3 * k] * centerDir[0] + dirs[3 * k + 1] * centerDir[1] + dirs[3 * k + 2] * centerDir[2];
+					if (cosA < bgInCos && cosA >= bgOutCos)
+					{
+						bg += Luminance(&faces[k / N].rgb[3 * (k % N)]) * w[k];
+						bgW += w[k];
+					}
+				}
+				if (bgW > 0)
+					bg /= bgW;
+				// The whole sky's average (total is luminance * sr)
+				const double skyAvg = total / (4.0 * PI);
+				log_debug("[DBG] [PROF] [HDR] sun_location.txt: %s (%d), pixel %d, %d of %dx%d: dir %0.4f, %0.4f, %0.4f, brightest texel near it %0.4g (its block %0.4g), the sky around it %0.4g, the whole sky %0.4g",
+					SIDE_NAMES[loc.face], loc.face, loc.x, loc.y, size, size, centerDir[0], centerDir[1], centerDir[2], sunTexel, peakLum, bg, skyAvg);
+				if (sunTexel <= SUN_LOCATION_MIN_CONTRAST * std::max(bg, skyAvg) || sunTexel <= 0.0f)
+				{
+					log_debug("[DBG] [PROF] [HDR] ERROR: sun_location.txt: nothing there is %0.0fx as bright as the sky around it and the whole sky: the sun is found in the sky instead",
+						SUN_LOCATION_MIN_CONTRAST);
+					bLocation = false;
+					for (int i = 0; i < 3; i++)
+						centerDir[i] = dirs[3 * peakK + i];
+					peakLum = Luminance(&faces[peakK / N].rgb[3 * (peakK % N)]);
+					diskK = peakK;
+				}
+			}
+		}
+		// The disk is centered on its brightest block (with sun_location.txt, the sun's direction is
+		// still the author's pixel)
+		const float* peakDir = &dirs[3 * diskK];
 
-		// The sun's disk: how far its bright blocks go from the brightest one
+		// The sun's disk: how far its bright blocks go from its center
 		const double maxCos = cos(SUN_MAX_ANGLE * PI / 180.0);
+		const double texelAngle = (PI / 2.0) / L;
 		double minCos = 1.0;
+		// With sun_location.txt, the disk grows from its center in rings one block wide while at
+		// least half of a ring is bright, plus the bright blocks of the first ring that isn't (its
+		// soft edge): a bright area nearby (a planet) isn't part of a faint sun
+		const int rings = (int)(SUN_MAX_ANGLE * PI / 180.0 / texelAngle) + 2;
+		std::vector<double> ringMinCos(bLocation ? rings : 0, 2.0);
+		std::vector<int> ringBlocks(bLocation ? rings : 0, 0), ringBright(bLocation ? rings : 0, 0);
 		for (size_t k = 0; k < 6 * N; k++)
 		{
 			const double cosA = dirs[3 * k] * peakDir[0] + dirs[3 * k + 1] * peakDir[1] + dirs[3 * k + 2] * peakDir[2];
-			if (cosA >= maxCos && Luminance(&faces[k / N].rgb[3 * (k % N)]) >= SUN_THRESHOLD * peakLum)
-				minCos = std::min(minCos, cosA);
+			if (cosA < maxCos)
+				continue;
+			const float lum = Luminance(&faces[k / N].rgb[3 * (k % N)]);
+			const bool bright = lum >= SUN_THRESHOLD * peakLum && (!bLocation || lum >= SUN_LOCATION_MIN_CONTRAST * bg);
+			if (!bLocation)
+			{
+				if (bright)
+					minCos = std::min(minCos, cosA);
+				continue;
+			}
+			const int r = std::min(rings - 1, (int)(acos(std::min(1.0, cosA)) / texelAngle));
+			ringBlocks[r]++;
+			if (bright)
+			{
+				ringBright[r]++;
+				ringMinCos[r] = std::min(ringMinCos[r], cosA);
+			}
 		}
-		const double texelAngle = (PI / 2.0) / L;
+		for (int r = 0; bLocation && r < rings; r++)
+		{
+			if (ringBlocks[r] == 0)
+				continue;
+			if (ringBright[r] > 0)
+				minCos = std::min(minCos, ringMinCos[r]);
+			if (2 * ringBright[r] < ringBlocks[r])
+				break;
+		}
 		const double diskAngle = acos(std::min(1.0, minCos));
 
 		// The sun's blocks: all of them up to a little past the disk's edge
@@ -578,13 +762,16 @@ namespace
 		const double sunEnergy = Luminance(sunColor);
 		const double dirLen = sqrt(sunDir[0] * sunDir[0] + sunDir[1] * sunDir[1] + sunDir[2] * sunDir[2]);
 		info.sunEnergyFraction = total > 0 ? (float)(sunEnergy / total) : 0.0f;
-		info.bHasSun = info.sunEnergyFraction >= sunThreshold && dirLen > 0;
+		// The author's sun is a sun whatever its share of the light, as long as it's brighter than
+		// the sky around it
+		info.bHasSun = (bLocation || info.sunEnergyFraction >= sunThreshold) && dirLen > 0;
 
 		if (info.bHasSun)
 		{
 			for (int i = 0; i < 3; i++)
 			{
-				info.sunDir[i] = (float)(sunDir[i] / dirLen);
+				// With sun_location.txt, the sun is exactly at the author's pixel
+				info.sunDir[i] = bLocation ? centerDir[i] : (float)(sunDir[i] / dirLen);
 				info.sunColor[i] = (float)sunColor[i];
 			}
 			// The sun's blocks get the sky behind it
@@ -593,10 +780,22 @@ namespace
 					for (int i = 0; i < 3; i++)
 						sky[k / N][3 * (k % N) + i] = (float)ring[i];
 
+			// The disk's size is measured around its center (with sun_location.txt, the author's
+			// pixel may be a little off it)
 			for (int i = 0; i < 3; i++)
-				search.dir[i] = info.sunDir[i];
+				search.dir[i] = bLocation ? peakDir[i] : info.sunDir[i];
 			search.cutoffCos = cos(std::min(PI, diskAngle + texelAngle));
-			search.diskThreshold = (float)(SUN_DISK_THRESHOLD * peakFull);
+			// The disk: the texels above half the sun's peak. The author's sun may not have the sky's
+			// brightest texel: its peak is the brightest texel of its own blocks.
+			float sunPeakFull = peakFull;
+			if (bLocation)
+			{
+				sunPeakFull = 0.0f;
+				for (size_t k = 0; k < 6 * N; k++)
+					if (isSun[k])
+						sunPeakFull = std::max(sunPeakFull, faces[k / N].peak[k % N]);
+			}
+			search.diskThreshold = (float)(SUN_DISK_THRESHOLD * sunPeakFull);
 		}
 
 		// The SH of the sky without the sun, like ComputeCubeMapSH(): band factors of the cosine
@@ -621,14 +820,20 @@ namespace
 			for (int i = 0; i < 3; i++)
 				info.skySH[b][i] = (float)(acc[b][i] * band[b]);
 
-		log_debug("[DBG] [PROF] [HDR] Peak block %0.1f (texel %0.1f), all the light %0.4f (lum * sr), sun %0.2f%% (HDRSunThreshold %0.2f%%), removed %0.2f deg across, sky behind it %0.4f, %0.4f, %0.4f",
-			peakLum, peakFull, total, 100.0 * info.sunEnergyFraction, 100.0 * sunThreshold,
-			2.0 * sunAngle * 180.0 / PI, ring[0], ring[1], ring[2]);
+		if (bLocation)
+			log_debug("[DBG] [PROF] [HDR] Sun block %0.4g (sky's brightest texel %0.1f), all the light %0.4f (lum * sr), sun %0.2f%% (sun_location.txt: HDRSunThreshold isn't used), removed %0.2f deg across, sky behind it %0.4f, %0.4f, %0.4f",
+				peakLum, peakFull, total, 100.0 * info.sunEnergyFraction,
+				2.0 * sunAngle * 180.0 / PI, ring[0], ring[1], ring[2]);
+		else
+			log_debug("[DBG] [PROF] [HDR] Peak block %0.1f (texel %0.1f), all the light %0.4f (lum * sr), sun %0.2f%% (HDRSunThreshold %0.2f%%), removed %0.2f deg across, sky behind it %0.4f, %0.4f, %0.4f",
+				peakLum, peakFull, total, 100.0 * info.sunEnergyFraction, 100.0 * sunThreshold,
+				2.0 * sunAngle * 180.0 / PI, ring[0], ring[1], ring[2]);
 		// The sun candidate is the brightest block (an average): a small sun can lose to a large
-		// bright area. Then its brightest texel is somewhere else, and no threshold finds it.
+		// bright area. Then its brightest texel is somewhere else, and no threshold finds it
+		// (sun_location.txt can).
 		const float* fullDir = &dirs[3 * peakFullK];
 		const double fullCos = fullDir[0] * peakDir[0] + fullDir[1] * peakDir[1] + fullDir[2] * peakDir[2];
-		if (fullCos < sunCos)
+		if (!bLocation && fullCos < sunCos)
 			log_debug("[DBG] [PROF] [HDR] The brightest texel (%0.1f, dir %0.4f, %0.4f, %0.4f) is %0.1f deg from the sun candidate (dir %0.4f, %0.4f, %0.4f)",
 				peakFull, fullDir[0], fullDir[1], fullDir[2], acos(std::max(-1.0, std::min(1.0, fullCos))) * 180.0 / PI,
 				peakDir[0], peakDir[1], peakDir[2]);
@@ -845,7 +1050,7 @@ namespace
 	constexpr float DEFAULT_SUN_THRESHOLD = 0.05f;
 
 	// What the cache was made from: when it changes, the cache is rebuilt
-	std::string MakeStamp(const std::string faces[6], const HDRCacheSettings& settings)
+	std::string MakeStamp(const std::string faces[6], const HDRCacheSettings& settings, const SunLocation& loc)
 	{
 		char buf[96];
 		sprintf_s(buf, "v%d exposure %0.4f", CACHE_VERSION, settings.exposure);
@@ -853,6 +1058,11 @@ namespace
 		if (fabs(settings.sunThreshold - DEFAULT_SUN_THRESHOLD) > 0.00005f)
 		{
 			sprintf_s(buf, " sun %0.4f", settings.sunThreshold);
+			stamp += buf;
+		}
+		if (loc.valid)
+		{
+			sprintf_s(buf, " loc %d %d %d", loc.face, loc.x, loc.y);
 			stamp += buf;
 		}
 		for (int f = 0; f < 6; f++)
@@ -944,7 +1154,7 @@ namespace
 	}
 
 	bool BuildCache(const std::string faces[6], const std::string& hdrDir, const std::string& skyDir,
-		const HDRCacheSettings& settings, const std::string& stamp, HDRCubeMapInfo& info)
+		const HDRCacheSettings& settings, const SunLocation& loc, const std::string& stamp, HDRCubeMapInfo& info)
 	{
 		const float exposure = settings.exposure;
 		const auto t0 = Clock::now();
@@ -991,7 +1201,7 @@ namespace
 		std::vector<float> sky[6];
 		SunSearch search;
 		info = HDRCubeMapInfo();
-		AnalyzeBlocks(blocks, sky, info, search, settings.sunThreshold);
+		AnalyzeBlocks(blocks, sky, info, search, settings.sunThreshold, loc);
 		const int L = blocks[0].blocks;
 		const int size = blocks[0].size;
 		for (int f = 0; f < 6; f++)
@@ -1075,6 +1285,10 @@ bool PrepareHDRCubeMap(const std::string& path, const HDRCacheSettings& settings
 	skyPath = path;
 	lightDDSPath = hdrDir + "\\light.dds";
 
+	// The author's sun, if there's sun_location.txt
+	SunLocation loc;
+	const bool bLocationFile = ReadSunLocation(hdrDir + "\\sun_location.txt", loc);
+
 	std::string faces[6], jpgNames[6];
 	const bool bHDRFaces = ListHDRFaces(hdrDir, faces);
 	if (bHDRFaces)
@@ -1107,16 +1321,26 @@ bool PrepareHDRCubeMap(const std::string& path, const HDRCacheSettings& settings
 		}
 		else
 			log_debug("[DBG] [PROF] [HDR] %s: using its cache without .hdr files", path.c_str());
+		// The cache has the sun it was made with
+		char locStamp[64] = {};
+		if (loc.valid)
+			sprintf_s(locStamp, " loc %d %d %d ", loc.face, loc.x, loc.y);
+		if (bLocationFile && (!loc.valid || (storedStamp + " ").find(locStamp) == std::string::npos))
+			log_debug("[DBG] [PROF] [HDR] sun_location.txt is ignored: changing the sun needs the .hdr files");
 	}
-	else if (ReadCache(hdrDir, skyPath, MakeStamp(faces, settings), info, nullptr, jpgNames))
+	else if (ReadCache(hdrDir, skyPath, MakeStamp(faces, settings, loc), info, nullptr, jpgNames))
 		log_debug("[DBG] [PROF] [HDR] %s: using its cache", path.c_str());
 	else
 	{
-		const std::string stamp = MakeStamp(faces, settings);
-		log_debug("[DBG] [PROF] [HDR] %s: building its cache (exposure %0.3f, sun threshold %0.4f)",
-			path.c_str(), exposure, settings.sunThreshold);
+		const std::string stamp = MakeStamp(faces, settings, loc);
+		if (loc.valid)
+			log_debug("[DBG] [PROF] [HDR] %s: building its cache (exposure %0.3f, the sun from sun_location.txt)",
+				path.c_str(), exposure);
+		else
+			log_debug("[DBG] [PROF] [HDR] %s: building its cache (exposure %0.3f, sun threshold %0.4f)",
+				path.c_str(), exposure, settings.sunThreshold);
 		bool ok = false;
-		try { ok = BuildCache(faces, hdrDir, skyPath, settings, stamp, info); }
+		try { ok = BuildCache(faces, hdrDir, skyPath, settings, loc, stamp, info); }
 		catch (...) { log_debug("[DBG] [PROF] [HDR] ERROR: out of memory"); }
 		if (!ok)
 			return false;
@@ -1124,7 +1348,7 @@ bool PrepareHDRCubeMap(const std::string& path, const HDRCacheSettings& settings
 
 	const float* d = info.sunDir;
 	const float* c = info.sunColor;
-	log_debug("[DBG] [PROF] [HDR] Sun: %s, dir %0.4f, %0.4f, %0.4f, color %0.4f, %0.4f, %0.4f, %0.1f%% of the light, disk %0.6f sr (%0.2f deg across)",
+	log_debug("[DBG] [PROF] [HDR] Sun: %s, dir %0.4f, %0.4f, %0.4f, color %0.4g, %0.4g, %0.4g, %0.1f%% of the light, disk %0.6f sr (%0.2f deg across)",
 		info.bHasSun ? "yes" : "no", d[0], d[1], d[2], c[0], c[1], c[2], 100.0f * info.sunEnergyFraction,
 		info.sunSolidAngle, 2.0 * sqrt(info.sunSolidAngle / PI) * 180.0 / PI);
 	log_debug("[DBG] [PROF] [HDR] Sky without the sun: average light %0.4f, %0.4f, %0.4f",

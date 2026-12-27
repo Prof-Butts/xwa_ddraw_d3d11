@@ -10,6 +10,10 @@
  *   <cubemap>\hdr\light.dds      the sky without its sun, 256x256 per face, RGBA16F with mips: the
  *                                source of the prefiltered reflections
  *   <cubemap>\hdr\light.txt      the sun (direction, color, size) and the sky's SH without it
+ *   <cubemap>\hdr\sun_location.txt   optional: where the sun is, one line "Side, PixelX, PixelY"
+ *                                (Side: Right, Left, Top, Bottom, Front, Back or 0..5; the pixel
+ *                                of that .hdr face, from its top-left corner). Without it, the
+ *                                sun is found in the sky (HDRSunThreshold).
  *
  * The sun is taken out of the sky's lighting because the SH ambient and the reflections have no
  * shadows: it lights the ships as a directional light instead, like XWA's sun.

@@ -1277,6 +1277,20 @@ bool IsHDRCubeMapFolder(const std::string& path)
 	return ListHDRFaces(path + HDR_DIR, faces) || HasHDRCache(path);
 }
 
+bool HDRCacheNeedsRebuild(const std::string& path, const HDRCacheSettings& settings)
+{
+	const std::string hdrDir = path + HDR_DIR;
+	std::string faces[6], jpgNames[6];
+	if (!ListHDRFaces(hdrDir, faces))
+		return false;
+	for (int f = 0; f < 6; f++)
+		jpgNames[f] = SkyJPGName(faces[f]);
+	SunLocation loc;
+	ReadSunLocation(hdrDir + "\\sun_location.txt", loc);
+	HDRCubeMapInfo info;
+	return !ReadCache(hdrDir, path, MakeStamp(faces, settings, loc), info, nullptr, jpgNames);
+}
+
 bool PrepareHDRCubeMap(const std::string& path, const HDRCacheSettings& settings,
 	std::string& skyPath, std::string& lightDDSPath, HDRCubeMapInfo& info)
 {

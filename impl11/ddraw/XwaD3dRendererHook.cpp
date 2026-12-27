@@ -298,9 +298,14 @@ D3dRenderer::D3dRenderer()
 	_currentOptMeshIndex = -1;
 }
 
+static void ReloadHDRCubeMapsIfRequested();
+void DisplayTimedMessage(uint32_t seconds, int row, const char* msg); // PrimarySurface.cpp
+
 void D3dRenderer::SceneBegin(DeviceResources* deviceResources)
 {
 	_deviceResources = deviceResources;
+	// Ctrl+Alt+L: the HDR cubemaps whose settings changed
+	ReloadHDRCubeMapsIfRequested();
 
 	_deviceResources->BeginAnnotatedEvent(L"D3dRendererScene");
 
@@ -2963,6 +2968,69 @@ void ParseCubeMapMissionIni(const std::vector<std::string>& lines)
 	}
 }
 
+// The mission's cubemaps (LoadMissionCubeMaps())
+static ID3D11Texture2D* s_cubeTextures[MAX_MISSION_REGIONS] = { nullptr, nullptr, nullptr, nullptr };
+static ID3D11Texture2D* s_cubeTexturesIllum[MAX_MISSION_REGIONS] = { nullptr, nullptr, nullptr, nullptr };
+static ID3D11Texture2D* s_cubeTexturesOvr[MAX_MISSION_REGIONS] = { nullptr, nullptr, nullptr, nullptr };
+static ID3D11Texture2D* s_allRegionsCubeTexture = nullptr;
+static ID3D11Texture2D* s_allRegionsIllumCubeTexture = nullptr;
+static ID3D11Texture2D* s_allRegionsOvrCubeTexture = nullptr;
+// Their folders (AllRegions, Region<N>), for ReloadHDRCubeMapsIfRequested()
+static std::string s_allRegionsPath, s_regionPath[MAX_MISSION_REGIONS];
+// Ctrl+Alt+L asked for the HDR cubemaps to be checked (ReloadCubeMapData())
+static bool s_bHDRReloadRequested = false;
+
+/// <summary>
+/// After Ctrl+Alt+L (ReloadCubeMapData()): the HDR cubemaps whose cache doesn't match their
+/// HDRExposure, HDRSunThreshold, hdr\sun_location.txt or .hdr files anymore are rebuilt and
+/// loaded again. It runs at the start of a scene (D3dRenderer::SceneBegin()), on the render
+/// thread: LoadCubeMap() leaves the pipeline as it was (the SH is read on the CPU, the prefilter
+/// restores its compute state).
+/// </summary>
+static void ReloadHDRCubeMapsIfRequested()
+{
+	if (!s_bHDRReloadRequested)
+		return;
+	s_bHDRReloadRequested = false;
+	if (!g_config.EnableCubeMaps)
+		return;
+
+	int reloaded = 0;
+	if (g_CubeMaps.allRegionsHDR && s_allRegionsPath.size() > 0)
+	{
+		const HDRCacheSettings settings{ g_CubeMaps.allRegionsHDRExposure, g_CubeMaps.allRegionsHDRSunThreshold };
+		if (HDRCacheNeedsRebuild(s_allRegionsPath, settings))
+		{
+			log_debug("[DBG] [CUBE] Reloading the HDR cubemap %s", s_allRegionsPath.c_str());
+			g_CubeMaps.bRenderAllRegions = LoadCubeMap(s_allRegionsPath,
+				g_CubeMaps.allRegionsMipRes, &g_CubeMaps.allRegionsTexRes,
+				&s_allRegionsCubeTexture, &g_CubeMaps.allRegionsSRV, &g_CubeMaps.allRegionsDiffuseMipLevel,
+				g_CubeMaps.allRegionsSH, g_CubeMaps.allRegionsIllumBoost,
+				&g_CubeMaps.allRegionsPrefTex, &g_CubeMaps.allRegionsPrefSRV,
+				settings, &g_CubeMaps.allRegionsHDR, &g_CubeMaps.allRegionsHDRInfo);
+			reloaded++;
+		}
+	}
+	for (int i = 0; i < MAX_MISSION_REGIONS; i++)
+	{
+		if (!g_CubeMaps.regionHDR[i] || s_regionPath[i].size() == 0)
+			continue;
+		const HDRCacheSettings settings{ g_CubeMaps.regionHDRExposure[i], g_CubeMaps.regionHDRSunThreshold[i] };
+		if (!HDRCacheNeedsRebuild(s_regionPath[i], settings))
+			continue;
+		log_debug("[DBG] [CUBE] Reloading the HDR cubemap %s (region %d)", s_regionPath[i].c_str(), i);
+		g_CubeMaps.bRenderInThisRegion[i] = LoadCubeMap(s_regionPath[i],
+			g_CubeMaps.regionMipRes[i], &(g_CubeMaps.regionTexRes[i]),
+			&s_cubeTextures[i], &g_CubeMaps.regionSRV[i], &g_CubeMaps.regionDiffuseMipLevel[i],
+			g_CubeMaps.regionSH[i], g_CubeMaps.regionIllumBoost[i],
+			&g_CubeMaps.regionPrefTex[i], &g_CubeMaps.regionPrefSRV[i],
+			settings, &g_CubeMaps.regionHDR[i], &g_CubeMaps.regionHDRInfo[i]);
+		reloaded++;
+	}
+	if (reloaded > 0)
+		DisplayTimedMessage(3, 0, reloaded == 1 ? "HDR cubemap rebuilt" : "HDR cubemaps rebuilt");
+}
+
 void ReloadCubeMapData()
 {
 	std::string mission = xwaMissionFileName;
@@ -2978,6 +3046,8 @@ void ReloadCubeMapData()
 	}
 
 	ParseCubeMapMissionIni(lines);
+	// HDRExposure, HDRSunThreshold, sun_location.txt and the .hdr files: at the next scene
+	s_bHDRReloadRequested = true;
 }
 
 /// <summary>
@@ -2988,13 +3058,6 @@ void ReloadCubeMapData()
 /// </summary>
 void LoadMissionCubeMaps()
 {
-	static ID3D11Texture2D* cubeTextures[MAX_MISSION_REGIONS] = { nullptr, nullptr, nullptr, nullptr };
-	static ID3D11Texture2D* cubeTexturesIllum[MAX_MISSION_REGIONS] = { nullptr, nullptr, nullptr, nullptr };
-	static ID3D11Texture2D* cubeTexturesOvr[MAX_MISSION_REGIONS] = { nullptr, nullptr, nullptr, nullptr };
-	static ID3D11Texture2D* allRegionsCubeTexture = nullptr;
-	static ID3D11Texture2D* allRegionsIllumCubeTexture = nullptr;
-	static ID3D11Texture2D* allRegionsOvrCubeTexture = nullptr;
-
 	HRESULT res = S_OK;
 	auto& resources = g_deviceResources;
 	auto& device    = g_deviceResources->_d3dDevice;
@@ -3069,11 +3132,14 @@ void LoadMissionCubeMaps()
 			regionPath[3].size() > 0 ? regionPath[3] + ovrStr : "");
 
 		ParseCubeMapMissionIni(lines);
+		s_allRegionsPath = allRegionsPath;
+		for (int i = 0; i < MAX_MISSION_REGIONS; i++)
+			s_regionPath[i] = regionPath[i];
 
 		if (allRegionsPath.size() > 0)
 			g_CubeMaps.bRenderAllRegions = LoadCubeMap(allRegionsPath,
 				g_CubeMaps.allRegionsMipRes, &g_CubeMaps.allRegionsTexRes,
-				&allRegionsCubeTexture, &g_CubeMaps.allRegionsSRV, &g_CubeMaps.allRegionsDiffuseMipLevel,
+				&s_allRegionsCubeTexture, &g_CubeMaps.allRegionsSRV, &g_CubeMaps.allRegionsDiffuseMipLevel,
 				g_CubeMaps.allRegionsSH, g_CubeMaps.allRegionsIllumBoost,
 				&g_CubeMaps.allRegionsPrefTex, &g_CubeMaps.allRegionsPrefSRV,
 				HDRCacheSettings{ g_CubeMaps.allRegionsHDRExposure, g_CubeMaps.allRegionsHDRSunThreshold },
@@ -3082,20 +3148,20 @@ void LoadMissionCubeMaps()
 		if (allRegionsIllumPath.size() > 0)
 			g_CubeMaps.bAllRegionsIllum = LoadCubeMap(allRegionsIllumPath,
 				g_CubeMaps.allRegionsIllumMipRes, &g_CubeMaps.allRegionsIllumTexRes,
-				&allRegionsIllumCubeTexture, &g_CubeMaps.allRegionsIllumSRV, &g_CubeMaps.allRegionsIllumDiffuseMipLevel,
+				&s_allRegionsIllumCubeTexture, &g_CubeMaps.allRegionsIllumSRV, &g_CubeMaps.allRegionsIllumDiffuseMipLevel,
 				g_CubeMaps.allRegionsIllumSH, g_CubeMaps.allRegionsIllumBoost);
 
 		float dummy1, dummy2;
 		if (allRegionsOvrPath.size() > 0)
 			g_CubeMaps.bAllRegionsOvr = LoadCubeMap(allRegionsOvrPath, 1024, &dummy1,
-				&allRegionsOvrCubeTexture, &g_CubeMaps.allRegionsOvrSRV, &dummy2);
+				&s_allRegionsOvrCubeTexture, &g_CubeMaps.allRegionsOvrSRV, &dummy2);
 
 		for (int i = 0; i < MAX_MISSION_REGIONS; i++)
 		{
 			if (regionPath[i].size() > 0)
 				g_CubeMaps.bRenderInThisRegion[i] = LoadCubeMap(regionPath[i],
 					g_CubeMaps.regionMipRes[i], &(g_CubeMaps.regionTexRes[i]),
-					&cubeTextures[i], &g_CubeMaps.regionSRV[i], &g_CubeMaps.regionDiffuseMipLevel[i],
+					&s_cubeTextures[i], &g_CubeMaps.regionSRV[i], &g_CubeMaps.regionDiffuseMipLevel[i],
 					g_CubeMaps.regionSH[i], g_CubeMaps.regionIllumBoost[i],
 					&g_CubeMaps.regionPrefTex[i], &g_CubeMaps.regionPrefSRV[i],
 					HDRCacheSettings{ g_CubeMaps.regionHDRExposure[i], g_CubeMaps.regionHDRSunThreshold[i] },
@@ -3104,12 +3170,12 @@ void LoadMissionCubeMaps()
 			if (regionIllumPath[i].size() > 0)
 				g_CubeMaps.bRenderIllumInThisRegion[i] = LoadCubeMap(regionIllumPath[i],
 					g_CubeMaps.regionIllumMipRes[i], &(g_CubeMaps.regionIllumTexRes[i]),
-					&cubeTexturesIllum[i], &g_CubeMaps.regionIllumSRV[i], &g_CubeMaps.regionIllumDiffuseMipLevel[i],
+					&s_cubeTexturesIllum[i], &g_CubeMaps.regionIllumSRV[i], &g_CubeMaps.regionIllumDiffuseMipLevel[i],
 					g_CubeMaps.regionIllumSH[i], g_CubeMaps.regionIllumBoost[i]);
 
 			if (regionIllumPath[i].size() > 0)
 				g_CubeMaps.bRenderOvrInThisRegion[i] = LoadCubeMap(regionOvrPath[i], 1024, &dummy1,
-					&cubeTexturesOvr[i], &g_CubeMaps.regionOvrSRV[i], &dummy2);
+					&s_cubeTexturesOvr[i], &g_CubeMaps.regionOvrSRV[i], &dummy2);
 		}
 	}
 out:

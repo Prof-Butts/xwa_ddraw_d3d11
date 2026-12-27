@@ -62,3 +62,8 @@ bool IsHDRCubeMapFolder(const std::string& path);
 // is logged).
 bool PrepareHDRCubeMap(const std::string& path, const HDRCacheSettings& settings,
 	std::string& skyPath, std::string& lightDDSPath, HDRCubeMapInfo& info);
+
+// True if PrepareHDRCubeMap() would rebuild path's cache: its .hdr files, settings or
+// hdr\sun_location.txt aren't the ones it was made with. False without .hdr files (the cache is
+// used as it is).
+bool HDRCacheNeedsRebuild(const std::string& path, const HDRCacheSettings& settings);

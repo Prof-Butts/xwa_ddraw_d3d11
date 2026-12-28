@@ -8,6 +8,7 @@
 #include "SharedMem.h"
 #include <map>
 #include <rtcore.h> //Embree
+#include "HDRCubeMap.h"
 
 #define MOVE_LIGHTS_KEY_SET      1
 #define CHANGE_FOV_KEY_SET       2 // Default
@@ -591,6 +592,50 @@ struct CubeMapData
 	// and its prefiltered reflections. 1 is off.
 	float allRegionsIllumBoost = 1.0f;
 	float regionIllumBoost[MAX_MISSION_REGIONS] = { 1, 1, 1, 1 };
+	// AllRegionsHDRExposure, RegionNHDRExposure (mission .ini): for HDR cubemaps (six .hdr
+	// faces), multiplies the sky before it's clamped to 1 in the cached JPGs that are displayed.
+	// It doesn't change the lighting. See HDRCubeMap.h.
+	float allRegionsHDRExposure = 1.0f;
+	float regionHDRExposure[MAX_MISSION_REGIONS] = { 1, 1, 1, 1 };
+	// AllRegionsHDRSunThreshold, RegionNHDRSunThreshold (mission .ini): for HDR cubemaps, the
+	// brightest spot is a sun if it has at least this share of the sky's light (0.05: 5%). 0
+	// always finds a sun, more than 1 never. Applied when the cache is made (at mission load).
+	float allRegionsHDRSunThreshold = 0.05f;
+	float regionHDRSunThreshold[MAX_MISSION_REGIONS] = { 0.05f, 0.05f, 0.05f, 0.05f };
+	// AllRegionsHDRIntensity, RegionNHDRIntensity (mission .ini): how bright an HDR cubemap's light
+	// is: its sun, its ambient light and its reflections together, so they keep the HDR's ratio.
+	// At 1, the sun is as bright as XWA's suns (pbr_lights_intensity).
+	float allRegionsHDRIntensity = 1.0f;
+	float regionHDRIntensity[MAX_MISSION_REGIONS] = { 1, 1, 1, 1 };
+	// AllRegionsEnableFlare, RegionNEnableFlare (mission .ini): 0 turns the sun flare off where the
+	// cubemap is drawn (any cubemap, HDR or not)
+	bool allRegionsEnableFlare = true;
+	bool regionEnableFlare[MAX_MISSION_REGIONS] = { true, true, true, true };
+	// AllRegionsFlareSize, RegionNFlareSize (mission .ini): the size of the sun flare (its
+	// horizontal flare and its bokeh) where the cubemap is drawn (any cubemap, HDR or not).
+	// 1: normal, 0.5: half the size, 0: no flare.
+	float allRegionsFlareSize = 1.0f;
+	float regionFlareSize[MAX_MISSION_REGIONS] = { 1, 1, 1, 1 };
+	// AllRegionsHDRSunEnabled, RegionNHDRSunEnabled (mission .ini): for HDR cubemaps, 1 replaces
+	// XWA's sun with the cubemap's (its light and its flare, and XWA's sun isn't drawn); 0 keeps
+	// XWA's sun. The cubemap's sky lights the scene either way.
+	bool allRegionsHDRSunEnabled = true;
+	bool regionHDRSunEnabled[MAX_MISSION_REGIONS] = { true, true, true, true };
+	// AllRegionsHDRAmbientIntensity, RegionNHDRAmbientIntensity (mission .ini): for HDR cubemaps,
+	// multiplies the sky's light (the ambient and the reflections) but not the sun's: less than 1
+	// darkens the shadows of a bright sky (a nebula).
+	float allRegionsHDRAmbientIntensity = 1.0f;
+	float regionHDRAmbientIntensity[MAX_MISSION_REGIONS] = { 1, 1, 1, 1 };
+	// AllRegionsHDRAmbientSaturation, RegionNHDRAmbientSaturation (mission .ini): for HDR cubemaps,
+	// the saturation of the sky's ambient light: 1 is the sky's color, 0 is gray (the same
+	// brightness). The reflections keep the sky's color.
+	float allRegionsHDRAmbientSaturation = 1.0f;
+	float regionHDRAmbientSaturation[MAX_MISSION_REGIONS] = { 1, 1, 1, 1 };
+	// True when the cubemap is an HDR one; then its HDRInfo has its sun and its sky's light
+	bool allRegionsHDR = false;
+	bool regionHDR[MAX_MISSION_REGIONS] = { false, false, false, false };
+	HDRCubeMapInfo allRegionsHDRInfo;
+	HDRCubeMapInfo regionHDRInfo[MAX_MISSION_REGIONS];
 	// The GGX-prefiltered versions of the cubemaps, for the reflections of the new PBR shading
 	// (pbr_cubemap_prefilter). See PrefilterCubeMap().
 	ID3D11Texture2D* allRegionsPrefTex = nullptr;

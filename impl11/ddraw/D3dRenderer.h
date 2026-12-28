@@ -213,6 +213,12 @@ extern std::map<int, bool> g_DisabledGroupIdImageIdMap;
 /// </summary>
 extern std::map<int, bool> g_EnabledOvrGroupIdImageIdMap;
 /// <summary>
+/// True if the backdrop GroupId-ImageId (key, MakeKeyFromGroupIdImageId()) is hidden when there's a
+/// cubemap: DisabledBackdrops disables it (or ALL), or it's a default XWAU starfield, and
+/// EnabledBackdrops doesn't keep it.
+/// </summary>
+bool IsBackdropDisabled(int key);
+/// <summary>
 /// Set to true every time a new mission or region is loaded. When true, we must parse
 /// the backdrops and count how many we need to tag
 /// </summary>

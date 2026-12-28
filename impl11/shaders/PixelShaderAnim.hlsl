@@ -95,13 +95,15 @@ PixelShaderOutput main(PixelShaderInput input)
 
 	if ((OverlayCtrl & OVERLAY_CTRL_SCREEN) != 0)
 	{
-		// rand is a random value provided by the CPU in the range 0..1
-		// It is used here to compute a rotation matrix that rotates UVs
-		// in the same range (0..180 degrees).
+		// rand0 is a random value provided by the CPU in the range 0..1
+		// It is used here as an angle in radians (0..57 degrees) to rotate the UVs.
+		// uvScale is the material's SCALE: how many times the overlay repeats across the
+		// UV range (2: half as big and repeated 2x2, 0.5: twice as big). rand1 and rand2
+		// offset the overlay, so it's placed at a random spot of it.
 		float s, c, ang = rand0;
 		sincos(ang, s, c);
 		float2x2 mat = float2x2(c, s, -s, c);
-		float2 uv = frac(mul(input_tex.xy, mat) + float2(rand1, rand2));
+		float2 uv = frac(mul(input_tex.xy, mat) * uvScale + float2(rand1, rand2));
 		// The screen layer will need its own set of uvSrc coords and uvActive.
 		//const float4 layerColor = uvActive ? overlayTexB.Sample(sampler0, uv) : 0.0;
 		const float4 layerColor = overlayTexB.Sample(sampler0, uv);

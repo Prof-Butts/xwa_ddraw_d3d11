@@ -5027,6 +5027,18 @@ void EffectsRenderer::ApplyAnimatedTextures(int objectId, bool bInstanceEvent, F
 	g_PSCBuffer.uvOffset.x = g_PSCBuffer.uvOffset.y = 0.0f;
 	g_PSCBuffer.uvScale.x  = g_PSCBuffer.uvScale.y  = 1.0f;
 
+	// The screen layer's SCALE (or RAND_SCALE): how many times the overlay repeats across the
+	// texture's UV range. The shader multiplies the overlay's UVs by it.
+	auto SetScreenLayerScale = [fixedInstanceData](const AnimatedTexControl* atc) {
+		float2 scale = atc->uvScaleMin;
+		if (atc->uvRandomScale && fixedInstanceData != nullptr) {
+			scale.x = lerp(atc->uvScaleMin.x, atc->uvScaleMax.x, fixedInstanceData->randScaleNorm);
+			scale.y = lerp(atc->uvScaleMin.y, atc->uvScaleMax.y, fixedInstanceData->randScaleNorm);
+		}
+		g_PSCBuffer.uvScale.x = max(0.001f, scale.x);
+		g_PSCBuffer.uvScale.y = max(0.001f, scale.y);
+	};
+
 	uint32_t OverlayCtrl = 0;
 	int extraTexIdx = -1, extraLightIdx = -1;
 	for (size_t i = 0; i < TexATCIndices.size(); i++)
@@ -5148,6 +5160,7 @@ void EffectsRenderer::ApplyAnimatedTextures(int objectId, bool bInstanceEvent, F
 			if ((atc->OverlayCtrl & OVERLAY_CTRL_SCREEN) != 0x0) {
 				OverlayCtrl |= OVERLAY_CTRL_SCREEN;
 				g_PSCBuffer.OverlayCtrl = OverlayCtrl;
+				SetScreenLayerScale(atc);
 				// Set the animated texture in the screen layer
 				context->PSSetShaderResources(15, 1, &(resources->_extraTextures[extraTexIdx]));
 			}
@@ -5212,6 +5225,7 @@ void EffectsRenderer::ApplyAnimatedTextures(int objectId, bool bInstanceEvent, F
 			if ((atc->OverlayCtrl & OVERLAY_ILLUM_CTRL_SCREEN) != 0x0) {
 					OverlayCtrl |= OVERLAY_ILLUM_CTRL_SCREEN;
 					g_PSCBuffer.OverlayCtrl = OverlayCtrl;
+					SetScreenLayerScale(atc);
 				// Set the animated texture in the screen layer
 				context->PSSetShaderResources(15, 1, &(resources->_extraTextures[extraLightIdx]));
 			}

@@ -23,7 +23,7 @@ so the result is the same as replacing the textures one by one in the editor:
   palette made by the OPT library.
 - If the original texture has alpha or illumination and there's no image for it (a
   NAME_alpha or NAME_illum image, or for alpha, an alpha channel in the image), the
-  texture is skipped, so they aren't lost.
+  texture keeps its current alpha or illumination, scaled to the new size.
 
 Without -Output, the OPT is replaced, after saving a copy of it as NAME.OPT.bak.
 
@@ -194,10 +194,83 @@ public static class OptMipmaps8
 }
 "@
 
+# Alpha and illumination maps kept from the original texture. The OPT library only loads
+# maps that are the size of the color image, so they're scaled to it. A map has one byte
+# per pixel; it's saved like XwaOptEditor exports them, with the value in all 4 channels.
+# Shrinking averages the pixels each new pixel covers, enlarging is bilinear.
+Add-Type -Language CSharp -ReferencedAssemblies System.Drawing -TypeDefinition @"
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+
+public static class OptMaps
+{
+    static float Sample(byte[] map, int w, int h, float fx, float fy)
+    {
+        fx = Math.Max(0, Math.Min(w - 1, fx));
+        fy = Math.Max(0, Math.Min(h - 1, fy));
+        int x0 = (int)fx, y0 = (int)fy;
+        int x1 = Math.Min(x0 + 1, w - 1), y1 = Math.Min(y0 + 1, h - 1);
+        float tx = fx - x0, ty = fy - y0;
+        float top = map[y0 * w + x0] * (1 - tx) + map[y0 * w + x1] * tx;
+        float bottom = map[y1 * w + x0] * (1 - tx) + map[y1 * w + x1] * tx;
+        return top * (1 - ty) + bottom * ty;
+    }
+
+    public static void SaveResized(byte[] map, int w, int h, int nw, int nh, string path)
+    {
+        byte[] pixels = new byte[nw * nh * 4];
+        bool shrink = nw <= w && nh <= h;
+        for (int y = 0; y < nh; y++)
+        {
+            for (int x = 0; x < nw; x++)
+            {
+                float v;
+                if (shrink)
+                {
+                    int sx0 = x * w / nw, sx1 = Math.Max(sx0 + 1, (x + 1) * w / nw);
+                    int sy0 = y * h / nh, sy1 = Math.Max(sy0 + 1, (y + 1) * h / nh);
+                    float sum = 0;
+                    for (int sy = sy0; sy < sy1; sy++)
+                        for (int sx = sx0; sx < sx1; sx++)
+                            sum += map[sy * w + sx];
+                    v = sum / ((sx1 - sx0) * (sy1 - sy0));
+                }
+                else
+                {
+                    v = Sample(map, w, h, (x + 0.5f) * w / nw - 0.5f, (y + 0.5f) * h / nh - 0.5f);
+                }
+                byte b = (byte)Math.Min(255, (int)(v + 0.5f));
+                int d = (y * nw + x) * 4;
+                pixels[d] = b; pixels[d + 1] = b; pixels[d + 2] = b; pixels[d + 3] = b;
+            }
+        }
+
+        using (Bitmap bitmap = new Bitmap(nw, nh, PixelFormat.Format32bppArgb))
+        {
+            BitmapData data = bitmap.LockBits(new Rectangle(0, 0, nw, nh), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            for (int y = 0; y < nh; y++)
+                Marshal.Copy(pixels, y * nw * 4, data.Scan0 + y * data.Stride, nw * 4);
+            bitmap.UnlockBits(data);
+            bitmap.Save(path, ImageFormat.Png);
+        }
+    }
+}
+"@
+
+# Saves the alpha or illumination map of $texture at $width x $height in a temporary file
+function Save-KeptMap($texture, [string] $kind, [int] $width, [int] $height) {
+    $map = if ($kind -eq "alpha") { $texture.GetAlphaMap() } else { $texture.GetIllumMap() }
+    $path = Join-Path ([IO.Path]::GetTempPath()) ("update_opt_textures_" + $kind + "_" + [Guid]::NewGuid().ToString("N") + ".png")
+    [OptMaps]::SaveResized($map, $texture.Width, $texture.Height, $width, $height, $path)
+    return $path
+}
+
 Write-Host "Reading $Opt"
 $optFile = [JeremyAnsel.Xwa.Opt.OptFile]::FromFile($Opt)
 
-$replaced = 0; $skipped = 0; $missing = 0; $failed = 0
+$replaced = 0; $missing = 0; $failed = 0
 # Indexed images that can't stay 8-bit (see the warning at the end)
 $repalettized = @()
 $used = @{}
@@ -214,24 +287,31 @@ foreach ($name in @($optFile.Textures.Keys | Sort-Object)) {
     if ($alphaFile) { $used[[IO.Path]::GetFileName($alphaFile).ToLowerInvariant()] = $true }
     if ($illumFile) { $used[[IO.Path]::GetFileName($illumFile).ToLowerInvariant()] = $true }
 
+    $keptMaps = @()
     try {
         $new = [JeremyAnsel.Xwa.Opt.Texture]::FromFile($colorFile, $alphaFile, $illumFile)
+
+        # Alpha or illumination without an image for it: keep the texture's current one
+        $keepAlpha = $old.HasAlpha -and -not $new.HasAlpha
+        $keepIllum = $old.IsIlluminated -and -not $new.IsIlluminated
+        if ($keepAlpha) {
+            $alphaFile = Save-KeptMap $old "alpha" $new.Width $new.Height
+            $keptMaps += $alphaFile
+        }
+        if ($keepIllum) {
+            $illumFile = Save-KeptMap $old "illum" $new.Width $new.Height
+            $keptMaps += $illumFile
+        }
+        if ($keepAlpha -or $keepIllum) {
+            $new = [JeremyAnsel.Xwa.Opt.Texture]::FromFile($colorFile, $alphaFile, $illumFile)
+        }
+
         $indexed = $new.BitsPerPixel -eq 8
         if ($indexed -and $new.IsIlluminated) {
             $new = Read-Texture32 $colorFile $alphaFile $illumFile
         }
         $new.Name = $name
 
-        if ($old.HasAlpha -and -not $new.HasAlpha) {
-            Write-Warning "$name skipped: the texture has alpha, but there's no ${name}_alpha image and the image has no alpha channel"
-            $skipped++
-            continue
-        }
-        if ($old.IsIlluminated -and -not $new.IsIlluminated) {
-            Write-Warning "$name skipped: the texture is illuminated, but there's no ${name}_illum image"
-            $skipped++
-            continue
-        }
         if ($new.Width -lt $old.Width -or $new.Height -lt $old.Height) {
             Write-Warning "$name gets smaller: the texture is $($old.Width)x$($old.Height), the image is $($new.Width)x$($new.Height)"
         }
@@ -271,8 +351,8 @@ foreach ($name in @($optFile.Textures.Keys | Sort-Object)) {
         }
 
         $flags = @()
-        if ($new.HasAlpha) { $flags += "alpha" }
-        if ($new.IsIlluminated) { $flags += "illum" }
+        if ($new.HasAlpha) { $flags += $(if ($keepAlpha) { "alpha (kept)" } else { "alpha" }) }
+        if ($new.IsIlluminated) { $flags += $(if ($keepIllum) { "illum (kept)" } else { "illum" }) }
         Write-Host ("  {0,-24} {1,5}x{2,-5} {3,2}-bit -> {4,5}x{5,-5} {6,2}-bit  {7}" -f $name,
             $old.Width, $old.Height, $old.BitsPerPixel, $new.Width, $new.Height, $new.BitsPerPixel, ($flags -join ", "))
 
@@ -282,6 +362,9 @@ foreach ($name in @($optFile.Textures.Keys | Sort-Object)) {
     catch {
         Write-Warning "$name failed: $($_.Exception.Message)"
         $failed++
+    }
+    finally {
+        foreach ($path in $keptMaps) { Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue }
     }
 }
 
@@ -300,8 +383,8 @@ if ($repalettized.Count -gt 0) {
         $repalettized.Count, $what, ($repalettized -join ", "))
 }
 
-Write-Host ("Replaced {0}, skipped {1}, failed {2}, without an image {3} (of {4} textures)" -f
-    $replaced, $skipped, $failed, $missing, $optFile.Textures.Count)
+Write-Host ("Replaced {0}, failed {1}, without an image {2} (of {3} textures)" -f
+    $replaced, $failed, $missing, $optFile.Textures.Count)
 
 if ($DryRun) {
     Write-Host "Dry run: nothing was saved"

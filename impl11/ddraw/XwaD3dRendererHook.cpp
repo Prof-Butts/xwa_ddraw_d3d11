@@ -3186,7 +3186,15 @@ HRESULT D3dOptCreateTextureColorLight(XwaD3DInfo* d3dInfo, OptNode* textureNode,
 {
 	// code from the 32bpp hook
 	const int XwaFlightBrightness = *(int*)0x006002C8;
-	const int brightnessLevel = (XwaFlightBrightness - 0x100) / 0x40;
+	int brightnessLevel = (XwaFlightBrightness - 0x100) / 0x40;
+	// XWA's brightness option darkens the textures (or, at its top levels, blends the 8-bit ones
+	// towards white). The new PBR shading has its own exposure, so with
+	// pbr_apply_xwa_brightness = 0 the textures keep their own colors: level 4 uses palette 8
+	// (the 8-bit textures' colors) and level 8 leaves the 32-bit ones as they are.
+	const bool bXWABrightness = g_bPBRApplyXWABrightness || !(g_SSAO_Type == SSO_PBR && g_bPBRShadingV2);
+	const int paletteLevel = bXWABrightness ? brightnessLevel : 4;
+	if (!bXWABrightness)
+		brightnessLevel = 8;
 
 	// We can piggy-back on this hook to load the cubemaps while the mission is loading.
 	// This isn't a very elegant solution, but it should get the job done
@@ -3288,7 +3296,7 @@ HRESULT D3dOptCreateTextureColorLight(XwaD3DInfo* d3dInfo, OptNode* textureNode,
 
 		for (int i = 0; i < bytesSize; i++)
 		{
-			int paletteIndex = 4 + brightnessLevel;
+			int paletteIndex = 4 + paletteLevel;
 
 			int colorIndex = *(unsigned char*)(optTextureData + i);
 			//unsigned short color = optPalette8[colorIndex];
@@ -3332,7 +3340,6 @@ HRESULT D3dOptCreateTextureColorLight(XwaD3DInfo* d3dInfo, OptNode* textureNode,
 
 		for (int i = 0; i < bytesSize; i++)
 		{
-			int paletteIndex = 4 + brightnessLevel;
 			unsigned char illum = optTextureAlphaData == 0 ? (unsigned char)0 : *(unsigned char*)(optTextureAlphaData + i);
 
 			//illum = min(illum, 0x3f);

@@ -217,6 +217,7 @@ SSAOTypeEnum g_SSAO_Type = SSO_AMBIENT;
 bool g_bPBRShadingV2 = true;
 float g_fPBRExposure = 1.5f;
 float g_fPBRMinAlbedo = 0.04f;
+bool g_bPBRApplyXWABrightness = true;
 Vector3 g_PBRAmbientColor = Vector3(1.0f, 1.0f, 1.0f);
 // Tints the XWA lights (the suns) in the new PBR shading. See SetLights().
 Vector3 g_PBRLightsColor = Vector3(1.0f, 1.0f, 1.0f);
@@ -2364,6 +2365,7 @@ bool LoadSSAOParams() {
 	g_bPBRShadingV2 = true;
 	g_fPBRExposure = 1.5f;
 	g_fPBRMinAlbedo = 0.04f;
+	g_bPBRApplyXWABrightness = true;
 	g_PBRAmbientColor = Vector3(1.0f, 1.0f, 1.0f);
 	g_PBRLightsColor = Vector3(1.0f, 1.0f, 1.0f);
 	g_bGTAOEnabled = true;
@@ -2577,6 +2579,9 @@ bool LoadSSAOParams() {
 			}
 			else if (_stricmp(param, "pbr_min_albedo") == 0) {
 				g_fPBRMinAlbedo = fValue;
+			}
+			else if (_stricmp(param, "pbr_apply_xwa_brightness") == 0) {
+				g_bPBRApplyXWABrightness = (bool)fValue;
 			}
 			else if (_stricmp(param, "pbr_ambient_color") == 0) {
 				float x, y, z;

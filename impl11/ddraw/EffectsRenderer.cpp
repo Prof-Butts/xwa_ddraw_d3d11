@@ -63,7 +63,7 @@ extern char* g_sTLASBuilderTypeNames[(int)TLASBuilderType::MAX] = {
 bool g_bRTEnabledInTechRoom = true;
 bool g_bRTEnabled = false; // In-flight RT switch.
 bool g_bRTEnabledInCockpit = false;
-bool g_bRTEnableSoftShadows = false;
+bool g_bRTEnableSoftShadows = true;
 bool g_bRTEnableEmbree = false;
 // Used for in-flight RT, to create the BVH buffer that will store all the
 // individual BLASes needed for the current frame.
@@ -75,7 +75,7 @@ int g_iRTMaxTLASNodesSoFar = 0;
 float g_fRTSoftShadowThresholdMult = 0.05f;
 // GaussFactor: 0.1 -- Soft shadow
 // GaussFactor: 1.5 -- Sharp shadow
-float g_fRTGaussFactor = 0.5f;
+float g_fRTGaussFactor = 0.1f;
 
 uint32_t g_iRTMaxMeshesSoFar = 0;
 int g_iRTMeshesInThisFrame = 0;

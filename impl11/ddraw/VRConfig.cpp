@@ -210,7 +210,7 @@ bool g_bKeepMouseInsideWindow = false;
 
 // SSAO
 float g_fMoireOffsetDir = 0.02f, g_fMoireOffsetInd = 0.1f;
-SSAOTypeEnum g_SSAO_Type = SSO_AMBIENT;
+SSAOTypeEnum g_SSAO_Type = SSO_PBR;
 // When g_SSAO_Type is SSO_PBR, this selects the new PBR shading (ssao_type = PBR_GI) instead of
 // the legacy one. Ctrl+Alt+M switches between them. It's the default when SSAO.cfg has no
 // ssao_type; any other ssao_type selects the legacy one (RT forces SSO_PBR).
@@ -222,22 +222,22 @@ Vector3 g_PBRAmbientColor = Vector3(1.0f, 1.0f, 1.0f);
 // Tints the XWA lights (the suns) in the new PBR shading. See SetLights().
 Vector3 g_PBRLightsColor = Vector3(1.0f, 1.0f, 1.0f);
 // GTAO in the new PBR shading: ambient occlusion and bent normals. See GTAOPass().
-bool g_bGTAOEnabled = false;
-float g_fGTAORadius = 1.0f, g_fGTAOIntensity = 1.5f, g_fGTAOMinRadiusPx = 4.0f, g_fGTAOMaxRadiusPx = 64.0f;
-int g_iGTAOSlices = 3, g_iGTAOSteps = 4;
+bool g_bGTAOEnabled = true;
+float g_fGTAORadius = 150.0f, g_fGTAOIntensity = 1.2f, g_fGTAOMinRadiusPx = 4.0f, g_fGTAOMaxRadiusPx = 64.0f;
+int g_iGTAOSlices = 2, g_iGTAOSteps = 4;
 bool g_bGTAOGPUTimer = false;
 bool g_bGTAOHalfRes = true;
 // Two-scale AO: a coarse GTAO pass for the broad occlusion of large structures
-bool g_bGTAOCoarse = false;
+bool g_bGTAOCoarse = true;
 // GTAO reads its distant samples and its denoise depths from the indirect light's positions
 // with mips (_giGeomMipsBuf), when the indirect light is on
 bool g_bGTAOMips = true;
 float g_fGTAOMipOffset = 3.3f;
-float g_fGTAOCoarseRadius = 10.0f, g_fGTAOCoarseIntensity = 1.0f;
+float g_fGTAOCoarseRadius = 250.0f, g_fGTAOCoarseIntensity = 2.4f;
 float g_fGTAOCoarseMinRadiusPx = 32.0f, g_fGTAOCoarseMaxRadiusPx = 256.0f;
-int g_iGTAOCoarseSlices = 4, g_iGTAOCoarseSteps = 8;
-float g_fGTAOAngleBias = 2.0f, g_fGTAOCoarseAngleBias = 4.0f;
-float g_fGTAOHeightBias = 1.0f;
+int g_iGTAOCoarseSlices = 3, g_iGTAOCoarseSteps = 4;
+float g_fGTAOAngleBias = 0.0f, g_fGTAOCoarseAngleBias = 5.0f;
+float g_fGTAOHeightBias = 2.0f;
 int g_iGTAODebug = 0;
 // Bitmask AO: the occluders have a thickness
 bool g_bGTAOBitmaskAO = false;
@@ -296,8 +296,8 @@ Vector3 g_AmbientColor = Vector3(1.0f, 1.0f, 1.0f), g_LightsColor = Vector3(1.0f
 float g_fHangarAmbient = 0.05f, g_fGlobalAmbient = 0.005f;
 // The PBR shading reads these instead of ambient, hangar_ambient, HDR_lights_intensity and
 // laser_light_intensity, so both shadings can be tuned separately. See SetLights().
-float g_fPBRAmbient = 0.005f, g_fPBRHangarAmbient = 0.05f, g_fPBRLightsIntensity = 2.8f;
-float g_fPBRLaserLightIntensity = 6.0f, g_fLaserLightIntensity = 6.0f;
+float g_fPBRAmbient = 0.1f, g_fPBRHangarAmbient = 0.2f, g_fPBRLightsIntensity = 2.0f;
+float g_fPBRLaserLightIntensity = 5.0f, g_fLaserLightIntensity = 6.0f;
 // The legacy PBR and Deferred shading limit each laser/explosion light's range, like the new PBR
 // shading (faster; the faintest part of the lights' falloff is cut)
 bool g_bLegacyLaserLightRange = true;
@@ -354,7 +354,7 @@ bool g_bMapMode = false; // Recomputed on every frame
 // white_point = 4.0 --> Makes everything dark
 // So, a bright scene should cause the white point to go up, and a dark scence should cause
 // the white point to go down... but not by much in either direction.
-float g_fHDRLightsMultiplier = 2.0f, g_fHDRWhitePoint = 1.0f;
+float g_fHDRLightsMultiplier = 2.8f, g_fHDRWhitePoint = 1.0f;
 bool g_bHDREnabled = false;
 bool g_bGlobalSpecToggle = true;
 

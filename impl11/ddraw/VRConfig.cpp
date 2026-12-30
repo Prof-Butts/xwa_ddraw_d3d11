@@ -218,6 +218,7 @@ bool g_bPBRShadingV2 = true;
 float g_fPBRExposure = 1.5f;
 float g_fPBRMinAlbedo = 0.04f;
 bool g_bPBRApplyXWABrightness = true;
+int g_iXWABrightnessLevel = 0;
 Vector3 g_PBRAmbientColor = Vector3(1.0f, 1.0f, 1.0f);
 // Tints the XWA lights (the suns) in the new PBR shading. See SetLights().
 Vector3 g_PBRLightsColor = Vector3(1.0f, 1.0f, 1.0f);

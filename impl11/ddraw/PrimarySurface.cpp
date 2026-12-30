@@ -2751,6 +2751,22 @@ static bool IsPBRShadingV2Active()
 	return g_SSAO_Type == SSO_PBR && g_bPBRShadingV2 && !g_bEnableHeadLights;
 }
 
+// Each step of XWA's brightness option above the lowest adds this much exposure, in stops,
+// when pbr_apply_xwa_brightness = 0: the top level (7) is 2^1.75 = 3.4 times brighter.
+constexpr float XWA_BRIGHTNESS_STOPS_PER_LEVEL = 0.25f;
+
+/// <summary>
+/// The new PBR shading's exposure: pbr_exposure, raised by XWA's brightness option when
+/// pbr_apply_xwa_brightness = 0 (the textures don't use it then). The lowest level, the one
+/// we recommend, leaves pbr_exposure as it is.
+/// </summary>
+static float GetPBRExposure()
+{
+	if (g_bPBRApplyXWABrightness)
+		return g_fPBRExposure;
+	return g_fPBRExposure * exp2f(XWA_BRIGHTNESS_STOPS_PER_LEVEL * (float)g_iXWABrightnessLevel);
+}
+
 // The laser/explosion lights in the new PBR shading (ComputeDynamicLights() in
 // PBRAddV2Common.h). Their light never reaches exactly 0, so each light gets a range: past
 // it, the light it adds is below DYNAMIC_LIGHT_CUTOFF before the tonemapping (invisible:
@@ -3295,7 +3311,7 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 		// shading with laser_light_range; otherwise they get the list as it is.
 		const bool bLightRanges = bPBRShadingV2 || g_bLegacyLaserLightRange;
 		const float rangeIntensity = bPBRShadingV2 ? g_fPBRLaserLightIntensity : g_fLaserLightIntensity;
-		const float rangeExposure = bPBRShadingV2 ? g_fPBRExposure : g_fExposure;
+		const float rangeExposure = bPBRShadingV2 ? GetPBRExposure() : g_fExposure;
 		static VectorColor lights[MAX_DYNAMIC_LIGHTS];
 		static float rangeSqr[MAX_DYNAMIC_LIGHTS];
 		int num_lasers = 0;
@@ -3403,7 +3419,7 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 	g_ShadingSys_PSBuffer.HDR_white_point = g_fHDRWhitePoint;
 	// The Deferred and PBR shading read the same fields, filled with the active mode's settings
 	const Vector3 &ambientColor = bPBRShadingV2 ? g_PBRAmbientColor : g_AmbientColor;
-	g_ShadingSys_PSBuffer.exposure_mult = bPBRShadingV2 ? g_fPBRExposure : g_fExposure;
+	g_ShadingSys_PSBuffer.exposure_mult = bPBRShadingV2 ? GetPBRExposure() : g_fExposure;
 	g_ShadingSys_PSBuffer.ambient_tint[0] = ambientColor.x;
 	g_ShadingSys_PSBuffer.ambient_tint[1] = ambientColor.y;
 	g_ShadingSys_PSBuffer.ambient_tint[2] = ambientColor.z;

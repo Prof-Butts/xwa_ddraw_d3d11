@@ -119,6 +119,9 @@ extern float g_fPBRExposure, g_fPBRMinAlbedo;
 // pbr_apply_xwa_brightness: false keeps the OPT textures' own colors in the new PBR shading,
 // instead of darkening them with XWA's brightness option. See D3dOptCreateTextureColorLight().
 extern bool g_bPBRApplyXWABrightness;
+// XWA's brightness option when the mission's textures were loaded: 0 (the lowest) to 7.
+// With pbr_apply_xwa_brightness = 0 it raises the PBR exposure instead, see GetPBRExposure().
+extern int g_iXWABrightnessLevel;
 extern Vector3 g_PBRAmbientColor, g_PBRLightsColor;
 // GTAO (ambient occlusion with bent normals) in the PBR shading (pbr_gtao_*). Ctrl+Alt+J
 // toggles g_bGTAOEnabled.

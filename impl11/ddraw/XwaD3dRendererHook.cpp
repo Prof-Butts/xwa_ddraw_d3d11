@@ -3187,6 +3187,9 @@ HRESULT D3dOptCreateTextureColorLight(XwaD3DInfo* d3dInfo, OptNode* textureNode,
 	// code from the 32bpp hook
 	const int XwaFlightBrightness = *(int*)0x006002C8;
 	int brightnessLevel = (XwaFlightBrightness - 0x100) / 0x40;
+	// The option can't change in flight: it's kept here, for the PBR exposure (GetPBRExposure()).
+	// The slider goes from 0x100 (level 0) to 0x2C0 (level 7) in steps of 0x40.
+	g_iXWABrightnessLevel = max(0, min(7, brightnessLevel));
 	// XWA's brightness option darkens the textures (or, at its top levels, blends the 8-bit ones
 	// towards white). The new PBR shading has its own exposure, so with
 	// pbr_apply_xwa_brightness = 0 the textures keep their own colors: level 4 uses palette 8

@@ -39,14 +39,41 @@ sealed class IndexedDatFile
     // (GroupId, ImageId) --> where the image data is in the file
     readonly Dictionary<int, (long Offset, int Length)> m_Index = new Dictionary<int, (long, int)>();
 
+    // The file's size and last write time when it was indexed. The index is only valid
+    // for that version of the file: the images are read from disk later.
+    long m_FileLength;
+    DateTime m_LastWriteTimeUtc;
+
     static int Key(short groupId, short imageId) => (groupId << 16) | (ushort)imageId;
 
     public static IndexedDatFile FromFile(string fileName)
     {
         var datFile = new IndexedDatFile();
+        // Taken before reading, so a write that happens while the file is indexed makes it stale
+        (datFile.m_FileLength, datFile.m_LastWriteTimeUtc) = GetFileStamp(fileName);
         datFile.Metadata = DatFile.FromFile(fileName, false);
         datFile.BuildIndex(fileName);
         return datFile;
+    }
+
+    static (long, DateTime) GetFileStamp(string fileName)
+    {
+        var info = new FileInfo(fileName);
+        return (info.Length, info.LastWriteTimeUtc);
+    }
+
+    // True if the file changed (or can't be checked) since it was indexed. For instance,
+    // it was edited while XWA was running.
+    public bool IsStale()
+    {
+        try
+        {
+            return GetFileStamp(FileName) != (m_FileLength, m_LastWriteTimeUtc);
+        }
+        catch (Exception)
+        {
+            return true;
+        }
     }
 
     // Walks the image headers to find where the data of each image is. This follows the same
@@ -176,20 +203,55 @@ public static class Main
         if (m_Verbose) Trace.WriteLine("[DBG] [C#] Unloading the cached DAT file");
         m_DATImage = null;
         m_DATFile = null;
-        ReleaseUnusedMemory();
+        try
+        {
+            ReleaseUnusedMemory();
+        }
+        catch (Exception e)
+        {
+            LogException(nameof(UnloadDATFile), e);
+        }
+    }
+
+    // An exception must not leave an [UnmanagedCallersOnly] function: NativeAOT ends the
+    // whole process (XWA) when that happens. Each export catches and logs them.
+    static void LogException(string function, Exception e)
+    {
+        Trace.WriteLine("[DBG] [C#] Exception in " + function + ": " + e);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)], EntryPoint = nameof(LoadDATFile))]
     public static bool LoadDATFile(nint sDatFileNamePtr)
     {
-        string sDatFileName = Marshal.PtrToStringAnsi(sDatFileNamePtr);
+        try
+        {
+            return LoadDATFileImpl(Marshal.PtrToStringAnsi(sDatFileNamePtr));
+        }
+        catch (Exception e)
+        {
+            LogException(nameof(LoadDATFile), e);
+            m_DATImage = null;
+            m_DATFile = null;
+            return false;
+        }
+    }
+
+    static bool LoadDATFileImpl(string sDatFileName)
+    {
         m_LastCollectionMs = 0;
 
-        // First, let's check if this DAT file is already loaded:
+        // First, let's check if this DAT file is already loaded. Its index is reused only
+        // if the file hasn't changed since it was indexed.
         if (m_DATFile != null && m_DATFile.FileName.ToLower().Equals(sDatFileName.ToLower()))
         {
-            if (m_Verbose) Trace.WriteLine("[DBG] [C#] DAT File " + sDatFileName + " already loaded");
-            return true;
+            if (!m_DATFile.IsStale())
+            {
+                if (m_Verbose) Trace.WriteLine("[DBG] [C#] DAT File " + sDatFileName + " already loaded");
+                return true;
+            }
+            // A generic DAT file is reported below
+            if (!m_GenericDatNames.Contains(Path.GetFileNameWithoutExtension(sDatFileName)))
+                Trace.WriteLine("[DBG] [C#] DAT File " + sDatFileName + " changed on disk, indexing it again");
         }
 
         if (m_Verbose) Trace.WriteLine("[DBG] [C#] Loading File: " + sDatFileName);
@@ -205,7 +267,16 @@ public static class Main
 
             string name = Path.GetFileNameWithoutExtension(sDatFileName);
 
-            if (!m_GenericDatFiles.TryGetValue(name, out m_DATFile))
+            // The generic DAT files stay indexed for the whole session, so they can change on
+            // disk in the meantime
+            if (m_GenericDatFiles.TryGetValue(name, out m_DATFile) && m_DATFile.IsStale())
+            {
+                Trace.WriteLine("[DBG] [C#] DAT File " + sDatFileName + " changed on disk, indexing it again");
+                m_GenericDatFiles.Remove(name);
+                m_DATFile = null;
+            }
+
+            if (m_DATFile == null)
             {
                 // Only the metadata and the index are loaded, the images are read when needed
                 m_DATFile = IndexedDatFile.FromFile(sDatFileName);
@@ -229,6 +300,20 @@ public static class Main
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)], EntryPoint = nameof(GetDATImageMetadata))]
     public static unsafe bool GetDATImageMetadata(int GroupId, int ImageId, short* Width, short* Height, byte* Format)
+    {
+        try
+        {
+            return GetDATImageMetadataImpl(GroupId, ImageId, Width, Height, Format);
+        }
+        catch (Exception e)
+        {
+            LogException(nameof(GetDATImageMetadata), e);
+            m_DATImage = null;
+            return false;
+        }
+    }
+
+    static unsafe bool GetDATImageMetadataImpl(int GroupId, int ImageId, short* Width, short* Height, byte* Format)
     {
         if (m_DATFile == null)
         {
@@ -259,6 +344,20 @@ public static class Main
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)], EntryPoint = nameof(ReadDATImageData))]
     public static unsafe bool ReadDATImageData(byte* RawData_out, int RawData_size)
+    {
+        try
+        {
+            return ReadDATImageDataImpl(RawData_out, RawData_size);
+        }
+        catch (Exception e)
+        {
+            // For instance, compressed data that can't be decoded
+            LogException(nameof(ReadDATImageData), e);
+            return false;
+        }
+    }
+
+    static unsafe bool ReadDATImageDataImpl(byte* RawData_out, int RawData_size)
     {
         if (m_DATImage == null || m_DATFile == null)
         {
@@ -313,6 +412,14 @@ public static class Main
             Trace.WriteLine("[DBG] [C#] RawData, W*H*4 = " + (W * H * 4) + ", len: " + data.Length + ", Format: " + image.Format);
         }
 
+        // Writing past the caller's buffer would corrupt XWA's memory
+        if (data.Length > RawData_size)
+        {
+            Trace.WriteLine("[DBG] [C#] ReadDATImageData: image " + image.GroupId + "-" + image.ImageId + " has " +
+                data.Length + " bytes, the output buffer only " + RawData_size);
+            return false;
+        }
+
         Marshal.Copy(data, 0, new IntPtr(RawData_out), data.Length);
         return true;
     }
@@ -338,6 +445,19 @@ public static class Main
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)], EntryPoint = nameof(ReadFlippedDATImageData))]
     public static unsafe bool ReadFlippedDATImageData(byte* RawData_out, int RawData_size)
     {
+        try
+        {
+            return ReadFlippedDATImageDataImpl(RawData_out, RawData_size);
+        }
+        catch (Exception e)
+        {
+            LogException(nameof(ReadFlippedDATImageData), e);
+            return false;
+        }
+    }
+
+    static unsafe bool ReadFlippedDATImageDataImpl(byte* RawData_out, int RawData_size)
+    {
         if (m_DATImage == null || m_DATFile == null)
         {
             Trace.WriteLine("[DBG] [C#] Must cache an image first");
@@ -355,7 +475,10 @@ public static class Main
 
         if (RawData_size == W * H)
         {
-            Marshal.Copy(image.GetRawData(), 0, new IntPtr(RawData_out), image.GetRawData().Length);
+            byte[] rawData = image.GetRawData();
+            if (rawData.Length > RawData_size)
+                return false;
+            Marshal.Copy(rawData, 0, new IntPtr(RawData_out), rawData.Length);
             return true;
         }
 
@@ -408,6 +531,19 @@ public static class Main
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)], EntryPoint = nameof(GetDATGroupImageCount))]
     public static int GetDATGroupImageCount(int GroupId)
     {
+        try
+        {
+            return GetDATGroupImageCountImpl(GroupId);
+        }
+        catch (Exception e)
+        {
+            LogException(nameof(GetDATGroupImageCount), e);
+            return 0;
+        }
+    }
+
+    static int GetDATGroupImageCountImpl(int GroupId)
+    {
         if (m_DATFile == null)
         {
             Trace.WriteLine("[DBG] [C#] Load a DAT file first");
@@ -426,6 +562,19 @@ public static class Main
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)], EntryPoint = nameof(GetDATGroupImageList))]
     public static unsafe bool GetDATGroupImageList(int GroupId, short* ImageIds_out, int ImageIds_size)
+    {
+        try
+        {
+            return GetDATGroupImageListImpl(GroupId, ImageIds_out, ImageIds_size);
+        }
+        catch (Exception e)
+        {
+            LogException(nameof(GetDATGroupImageList), e);
+            return false;
+        }
+    }
+
+    static unsafe bool GetDATGroupImageListImpl(int GroupId, short* ImageIds_out, int ImageIds_size)
     {
         if (m_DATFile == null)
         {
@@ -454,6 +603,19 @@ public static class Main
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)], EntryPoint = nameof(GetDATGroupCount))]
     public static unsafe int GetDATGroupCount()
     {
+        try
+        {
+            return GetDATGroupCountImpl();
+        }
+        catch (Exception e)
+        {
+            LogException(nameof(GetDATGroupCount), e);
+            return -1;
+        }
+    }
+
+    static int GetDATGroupCountImpl()
+    {
         if (m_DATFile == null)
         {
             Trace.WriteLine("[DBG] [C#] Load a DAT file first");
@@ -465,6 +627,19 @@ public static class Main
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)], EntryPoint = nameof(GetDATGroupList))]
     public static unsafe bool GetDATGroupList(short* GroupIds_out)
+    {
+        try
+        {
+            return GetDATGroupListImpl(GroupIds_out);
+        }
+        catch (Exception e)
+        {
+            LogException(nameof(GetDATGroupList), e);
+            return false;
+        }
+    }
+
+    static unsafe bool GetDATGroupListImpl(short* GroupIds_out)
     {
         if (m_DATFile == null)
         {

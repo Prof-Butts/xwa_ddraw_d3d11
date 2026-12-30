@@ -2517,6 +2517,8 @@ bool LoadSSAOParams() {
 	char buf[256], param[128], svalue[128];
 	int param_read_count = 0;
 	float fValue = 0.0f;
+	// pbr_exposure and pbr_ambient have other defaults with pbr_apply_xwa_brightness = 0
+	bool bPBRExposureRead = false, bPBRAmbientRead = false;
 
 	while (fgets(buf, 256, file) != NULL) {
 		line++;
@@ -2576,6 +2578,7 @@ bool LoadSSAOParams() {
 			}
 			else if (_stricmp(param, "pbr_exposure") == 0) {
 				g_fPBRExposure = fValue;
+				bPBRExposureRead = true;
 			}
 			else if (_stricmp(param, "pbr_min_albedo") == 0) {
 				g_fPBRMinAlbedo = fValue;
@@ -2590,6 +2593,7 @@ bool LoadSSAOParams() {
 			}
 			else if (_stricmp(param, "pbr_ambient") == 0) {
 				g_fPBRAmbient = fValue;
+				bPBRAmbientRead = true;
 			}
 			else if (_stricmp(param, "pbr_hangar_ambient") == 0) {
 				g_fPBRHangarAmbient = fValue;
@@ -3673,6 +3677,15 @@ bool LoadSSAOParams() {
 		}
 	}
 	fclose(file);
+
+	// The textures keep their own colors with pbr_apply_xwa_brightness = 0, instead of the
+	// darker ones that XWA's brightness option usually gives, so the PBR shading needs less
+	// exposure and more ambient. These are the defaults; SSAO.cfg's values are kept.
+	if (!g_bPBRApplyXWABrightness)
+	{
+		if (!bPBRExposureRead) g_fPBRExposure = 0.8f;
+		if (!bPBRAmbientRead)  g_fPBRAmbient  = 0.2f;
+	}
 
 	log_debug("[DBG] [AO] SSAO Enabled: %d", g_bAOEnabled);
 	log_debug("[DBG] [AO] SSAO bias: %0.3f", g_SSAO_PSCBuffer.bias);

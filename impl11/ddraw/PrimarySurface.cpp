@@ -2622,19 +2622,20 @@ static bool UseFilmCamera();
 static bool GetFilmCamera(float viewToWorld[3][3], int position[3]);
 
 /// <summary>
-/// A light's direction in XWA's world, in the lights' view space (X right, Y up, Z towards the
-/// camera), with the camera from what XWA drew (GetFilmCamera()). Films don't update the
-/// camera's yaw and pitch, so g_CurrentHeadingViewMatrix doesn't turn with the camera then.
-/// filmRot: GetFilmCamera()'s viewToWorld (the camera's X right, Y up, Z forward, in XWA's world
-/// with Y negated).
+/// XWA's world -> the lights' view space (X right, Y up, Z towards the camera), from the
+/// rotation XWA draws the backdrops with (g_BackdropTransform, read every frame). The skybox is
+/// drawn with it too, so the lights and the sky agree. Films don't always update the camera's yaw
+/// and pitch (g_CurrentHeadingViewMatrix), and the camera rebuilt from the drawn objects
+/// (GetFilmCamera()) doesn't match every film's camera, but XWA's own rotation does.
+/// The skybox maps a view ray d to the cubemap with cubeMapRot * postSwap * B * preSwap, and an
+/// XWA direction W to it with -cubeMapRot * postSwap (UpdateHDRSun()), so d = -preSwap * B^-1 * W
+/// in the skybox's rays (Z forward): the lights' Z points the other way.
 /// </summary>
-static Vector4 FilmCameraLightDir(const float filmRot[3][3], const Vector4& xwaLight)
+static Matrix4 BackdropLightMatrix()
 {
-	const float w[3] = { xwaLight.x, -xwaLight.y, xwaLight.z };
-	float cam[3];
-	for (int k = 0; k < 3; k++)
-		cam[k] = filmRot[0][k] * w[0] + filmRot[1][k] * w[1] + filmRot[2][k] * w[2];
-	return Vector4(cam[0], cam[1], -cam[2], 0.0f);
+	Matrix4 inv = g_BackdropTransform;
+	inv.invert();
+	return Matrix4().scale(1, -1, -1) * inv;
 }
 
 static void UpdateHDRSun(float lightsIntensity)
@@ -2996,12 +2997,11 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 		// XWA's suns get pbr_lights_intensity (lightsMultiplier) below, but not in the DS2 mission
 		UpdateHDRSun((g_ShadingSys_PSBuffer.HDREnabled && !bDS2Mission) ? lightsMultiplier : 1.0f);
 		InitOverrideLight();
-		// While a film plays back (flat mode), the camera comes from what XWA drew: the yaw and
-		// pitch that g_CurrentHeadingViewMatrix is made from stay where they were
-		float filmRot[3][3];
-		int filmPos[3];
+		// While a film plays back (flat mode), the lights turn with XWA's own camera rotation:
+		// films don't always update the yaw and pitch that g_CurrentHeadingViewMatrix is made from
 		const bool bFilmCamera = !g_bUseSteamVR && !bGunnerTurret && UseFilmCamera() &&
-			GetFilmCamera(filmRot, filmPos);
+			g_bBackdropTransformCaptured;
+		const Matrix4 filmLightMatrix = bFilmCamera ? BackdropLightMatrix() : Matrix4();
 		for (int i = 0; i < maxLights; i++)
 		{
 			Vector4 col;
@@ -3041,7 +3041,7 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 				// Non-VR path:
 				if (bFilmCamera)
 				{
-					light = FilmCameraLightDir(filmRot, xwaLight);
+					light = filmLightMatrix * xwaLight;
 				}
 				else if (!bGunnerTurret)
 				{
@@ -11211,6 +11211,33 @@ void PrimarySurface::TagAndFadeXWALights()
 	{
 		if (!(*viewingFilmState))
 			TagXWALights();
+		// Films can't use TagXWALights() (there's no FlightGroup info), and OldTagXWALights()
+		// doesn't tag in external view: the lights stayed untagged, so all of them were suns
+		// and all of them cast RT shadows (the ones at grazing angles left streaks on the hulls).
+		// With an HDR cubemap's sun, the light it replaces is the only sun, like after
+		// TagXWALights() in flight: the brightest one, which UpdateHDRSun() picks while all the
+		// lights are suns. The others go out at once: these tags don't depend on what's on the
+		// screen, so they don't need the fade below.
+		else if (IsHDRSunReplacingXWASun())
+		{
+			const int numLights = min(MAX_XWA_LIGHTS, *s_XwaGlobalLightsCount);
+			int sunIdx = -1;
+			for (int j = 0; j < numLights; j++)
+				if (g_XWALightInfo[j].bIsSun && (sunIdx < 0 || s_XwaGlobalLights[j].Intensity > s_XwaGlobalLights[sunIdx].Intensity))
+					sunIdx = j;
+			if (sunIdx >= 0)
+			{
+				for (int j = 0; j < numLights; j++)
+				{
+					g_XWALightInfo[j].bIsSun = (j == sunIdx);
+					g_XWALightInfo[j].bTagged = true;
+					if (j != sunIdx)
+						g_ShadowMapVSCBuffer.sm_black_levels[j] = 1.0f;
+				}
+				g_ShadowMapping.bAllLightsTagged = true;
+				log_debug("[DBG] [SHW] Film with an HDR sun: light %d is the sun", sunIdx);
+			}
+		}
 		else
 		{
 			// When viewing a film, the lights are apparently not in the right position (!)

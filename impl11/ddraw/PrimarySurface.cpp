@@ -2618,6 +2618,25 @@ static void PrepareHDRSunFlare()
 }
 
 // lightsIntensity: what XWA's suns are multiplied by (pbr_lights_intensity)
+static bool UseFilmCamera();
+static bool GetFilmCamera(float viewToWorld[3][3], int position[3]);
+
+/// <summary>
+/// A light's direction in XWA's world, in the lights' view space (X right, Y up, Z towards the
+/// camera), with the camera from what XWA drew (GetFilmCamera()). Films don't update the
+/// camera's yaw and pitch, so g_CurrentHeadingViewMatrix doesn't turn with the camera then.
+/// filmRot: GetFilmCamera()'s viewToWorld (the camera's X right, Y up, Z forward, in XWA's world
+/// with Y negated).
+/// </summary>
+static Vector4 FilmCameraLightDir(const float filmRot[3][3], const Vector4& xwaLight)
+{
+	const float w[3] = { xwaLight.x, -xwaLight.y, xwaLight.z };
+	float cam[3];
+	for (int k = 0; k < 3; k++)
+		cam[k] = filmRot[0][k] * w[0] + filmRot[1][k] * w[1] + filmRot[2][k] * w[2];
+	return Vector4(cam[0], cam[1], -cam[2], 0.0f);
+}
+
 static void UpdateHDRSun(float lightsIntensity)
 {
 	g_iHDRSunLightIdx = -1;
@@ -2977,6 +2996,12 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 		// XWA's suns get pbr_lights_intensity (lightsMultiplier) below, but not in the DS2 mission
 		UpdateHDRSun((g_ShadingSys_PSBuffer.HDREnabled && !bDS2Mission) ? lightsMultiplier : 1.0f);
 		InitOverrideLight();
+		// While a film plays back (flat mode), the camera comes from what XWA drew: the yaw and
+		// pitch that g_CurrentHeadingViewMatrix is made from stay where they were
+		float filmRot[3][3];
+		int filmPos[3];
+		const bool bFilmCamera = !g_bUseSteamVR && !bGunnerTurret && UseFilmCamera() &&
+			GetFilmCamera(filmRot, filmPos);
 		for (int i = 0; i < maxLights; i++)
 		{
 			Vector4 col;
@@ -3014,7 +3039,11 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 			else
 			{
 				// Non-VR path:
-				if (!bGunnerTurret)
+				if (bFilmCamera)
+				{
+					light = FilmCameraLightDir(filmRot, xwaLight);
+				}
+				else if (!bGunnerTurret)
 				{
 					// Once more we invert Z because normal mapping has Z+ pointing to the camera:
 					const static Matrix4 zNeg = Matrix4().scale(1, 1, -1);

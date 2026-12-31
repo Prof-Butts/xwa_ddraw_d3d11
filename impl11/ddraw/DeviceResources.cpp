@@ -1994,6 +1994,8 @@ HRESULT DeviceResources::OnSizeChanged(HWND hWnd, DWORD dwWidth, DWORD dwHeight)
 		this->_renderTargetViewNormBuf.Release();
 		this->_renderTargetViewSSAOMask.Release();
 		this->_renderTargetViewSSMask.Release();
+		// Made again at the new size by the next frame's UpdateGeomNormalBuffers()
+		ReleaseGeomNormalBuffers();
 		this->_transp1RTV.Release();
 		this->_transp2RTV.Release();
 		this->_backgroundRTV.Release();
@@ -5796,6 +5798,87 @@ void DeviceResources::InitVertexShader(ID3D11VertexShader* vertexShader)
 		currentVertexShader = vertexShader;
 		this->_d3dDeviceContext->VSSetShader(vertexShader, nullptr, 0);
 	}
+}
+
+void DeviceResources::ReleaseGeomNormalBuffers()
+{
+	this->_geomNormSRV.Release();
+	this->_geomNormRTV.Release();
+	this->_geomNormBufMSAA.Release();
+	this->_geomNormBuf.Release();
+}
+
+/// <summary>
+/// The geometric normal buffer (pbr_geometric_normals, GeomNormal.h): it's created when it's
+/// enabled and doesn't exist yet, and released when it's disabled, so it only takes memory while
+/// it's used. It has _normBuf's layout (its size, its eyes in VR, MSAA) in R8G8_UNORM: the views
+/// copy the normal buffer's descriptions with the other format. Called at the start of every
+/// frame (Direct3DDevice::BeginScene()), so Ctrl+Alt+L applies the setting; OnSizeChanged()
+/// releases it with the other buffers and the next frame makes it again. True if it exists.
+/// </summary>
+bool DeviceResources::UpdateGeomNormalBuffers(bool enabled)
+{
+	if (!enabled || this->_normBuf == nullptr || this->_renderTargetViewNormBuf == nullptr || this->_normBufSRV == nullptr ||
+		(this->_useMultisampling && this->_normBufMSAA == nullptr))
+	{
+		if (this->_geomNormBuf != nullptr)
+		{
+			ReleaseGeomNormalBuffers();
+			log_debug("[DBG] Geometric normal buffer released");
+		}
+		return false;
+	}
+	if (this->_geomNormRTV != nullptr)
+		return true;
+
+	ReleaseGeomNormalBuffers();
+	D3D11_TEXTURE2D_DESC desc;
+	this->_normBuf->GetDesc(&desc);
+	desc.Format = DXGI_FORMAT_R8G8_UNORM;
+	HRESULT hr = this->_d3dDevice->CreateTexture2D(&desc, nullptr, &this->_geomNormBuf);
+	ID3D11Texture2D* rtTexture = this->_geomNormBuf.Get();
+	if (SUCCEEDED(hr) && this->_useMultisampling)
+	{
+		D3D11_TEXTURE2D_DESC msaaDesc;
+		this->_normBufMSAA->GetDesc(&msaaDesc);
+		msaaDesc.Format = DXGI_FORMAT_R8G8_UNORM;
+		hr = this->_d3dDevice->CreateTexture2D(&msaaDesc, nullptr, &this->_geomNormBufMSAA);
+		rtTexture = this->_geomNormBufMSAA.Get();
+	}
+	if (SUCCEEDED(hr))
+	{
+		D3D11_RENDER_TARGET_VIEW_DESC rtvDesc;
+		this->_renderTargetViewNormBuf->GetDesc(&rtvDesc);
+		rtvDesc.Format = DXGI_FORMAT_R8G8_UNORM;
+		hr = this->_d3dDevice->CreateRenderTargetView(rtTexture, &rtvDesc, &this->_geomNormRTV);
+	}
+	if (SUCCEEDED(hr))
+	{
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
+		this->_normBufSRV->GetDesc(&srvDesc);
+		srvDesc.Format = DXGI_FORMAT_R8G8_UNORM;
+		hr = this->_d3dDevice->CreateShaderResourceView(this->_geomNormBuf, &srvDesc, &this->_geomNormSRV);
+	}
+	if (FAILED(hr))
+	{
+		log_debug("[DBG] ERROR: the geometric normal buffer couldn't be created: 0x%x", hr);
+		ReleaseGeomNormalBuffers();
+		return false;
+	}
+	log_debug("[DBG] Geometric normal buffer created: %ux%u, %u layer(s), %u sample(s)",
+		desc.Width, desc.Height, desc.ArraySize, this->_useMultisampling ? this->_sampleDesc.Count : 1);
+	return true;
+}
+
+// The geometric normals' MSAA samples into the buffer the shaders read, both eyes in VR
+void DeviceResources::ResolveGeomNormals()
+{
+	if (!this->_useMultisampling || this->_geomNormBufMSAA == nullptr || this->_geomNormBuf == nullptr)
+		return;
+	this->_d3dDeviceContext->ResolveSubresource(this->_geomNormBuf, 0, this->_geomNormBufMSAA, 0, DXGI_FORMAT_R8G8_UNORM);
+	if (g_bUseSteamVR)
+		this->_d3dDeviceContext->ResolveSubresource(this->_geomNormBuf, D3D11CalcSubresource(0, 1, 1),
+			this->_geomNormBufMSAA, D3D11CalcSubresource(0, 1, 1), DXGI_FORMAT_R8G8_UNORM);
 }
 
 void DeviceResources::InitPixelShader(ID3D11PixelShader* pixelShader)

@@ -191,6 +191,7 @@ public:
 	virtual void MainSceneHook(const SceneCompData* scene);
 	virtual void HangarShadowSceneHook(const SceneCompData* scene);
 	virtual void RenderScene(bool bBindTranspLyr1);
+	ID3D11RenderTargetView* GeomNormalRTV();
 	virtual void UpdateTextures(const SceneCompData* scene);
 	void SaveContext();
 	void RestoreContext();

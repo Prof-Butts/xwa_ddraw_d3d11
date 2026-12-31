@@ -197,6 +197,9 @@
     <ClInclude Include="NormalMapping.h">
       <Filter>Fichiers d%27en-tête</Filter>
     </ClInclude>
+    <ClInclude Include="GeomNormal.h">
+      <Filter>Fichiers d%27en-tête</Filter>
+    </ClInclude>
     <ClInclude Include="VertexShaderMatrixCB.h">
       <Filter>Fichiers d%27en-tête</Filter>
     </ClInclude>

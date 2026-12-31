@@ -899,6 +899,7 @@
     <ClInclude Include="material_defs.h" />
     <ClInclude Include="metric_common.h" />
     <ClInclude Include="NormalMapping.h" />
+    <ClInclude Include="GeomNormal.h" />
     <ClInclude Include="PBRAddCommon.h" />
     <ClInclude Include="CloudsCB.h" />
     <ClInclude Include="CloudsCommon.h" />

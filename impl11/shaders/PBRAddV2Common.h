@@ -46,6 +46,7 @@
 #include "PixelShaderTextureCommon.h"
 #include "RT\RTCommon.h"
 #include "PBRShadingV2.h"
+#include "GeomNormal.h"
 
 #ifdef INSTANCED_RENDERING
 // The color buffer
@@ -92,6 +93,8 @@ Texture2DArray rtShadowMask : register(t17);
 Texture2DArray rtSoftShadow : register(t24);
 // The indirect light's temporal filter: its validation views (pbr_gi_debug 7 and 8, GITemporalCommon.h)
 Texture2DArray texGITemporal : register(t25);
+// The geometric normals: the normals before normal mapping (GeomNormal.h, pbr_geometric_normals)
+Texture2DArray texGeomNormal : register(t28);
 
 // Transparent layer 1
 Texture2DArray transp1 : register(t18);
@@ -143,6 +146,8 @@ Texture2D rtShadowMask : register(t17);
 Texture2D rtSoftShadow : register(t24);
 // The indirect light's temporal filter: its validation views (pbr_gi_debug 7 and 8, GITemporalCommon.h)
 Texture2D texGITemporal : register(t25);
+// The geometric normals: the normals before normal mapping (GeomNormal.h, pbr_geometric_normals)
+Texture2D texGeomNormal : register(t28);
 
 // Transparent layer 1
 Texture2D transp1 : register(t18);
@@ -732,6 +737,34 @@ float ComputeSunShadowFactor(PixelShaderInput input, float3 P, float3 N)
 	return total_shadow_factor;
 }
 
+// The geometric normal at this pixel, the normal before normal mapping (GeomNormal.h), in N's
+// space (Z+ towards the camera); N where there's none (pbr_geometric_normals = 0, or a surface
+// whose shader doesn't write it).
+float3 LoadGeomNormal(PixelShaderInput input, float3 N)
+{
+	if (geom_normals < 0.5)
+		return N;
+#ifdef INSTANCED_RENDERING
+	const float2 e = texGeomNormal.Load(int4(int2(input.pos.xy), input.viewId, 0)).xy;
+#else
+	const float2 e = texGeomNormal.Load(int3(int2(input.pos.xy), 0)).xy;
+#endif
+	float3 Ng;
+	return GeomNormalDecode(e, Ng) ? Ng : N;
+}
+
+// N.L for a normal-mapped normal N, limited by the geometric normal Ng: a normal map can't make
+// a surface face a light more than its geometry does. Where the geometry faces away from the
+// light, the bumps get none of it (only the ambient light, which still shows them); near the
+// terminator, N.L can't go above Ng.L / geom_normal_terminator (pbr_normal_map_terminator, in
+// (0, 1]), so the bumps fade in as the surface turns towards the light. Without a normal map,
+// Ng = N and this is N.L: min(x, x / t) = x for x > 0 and t <= 1.
+float NormalMappedNdotL(float3 N, float3 Ng, float3 L)
+{
+	const float NdotL = dot(N, L);
+	return geom_normal_terminator > 0.0 ? min(NdotL, dot(Ng, L) / geom_normal_terminator) : NdotL;
+}
+
 // The material of a pixel, from the G-buffer masks. These heuristics are the same as in
 // PBRAddCommon.h. color is the linear color, albedo the one used for lighting. It also
 // reduces total_shadow_factor (the shadows, see ComputeSunShadowFactor()) on black areas.
@@ -776,7 +809,7 @@ void ComputeMaterial(float3 color, float3 albedo, float mask, float gloss_mask, 
 // GTAO's occlusion. The light: its position P, falloff (0: a laser), color, squared range (0: no
 // limit), and cone (its direction LDir and the cosine of its angle, 0: no cone).
 float3 DynamicLightDiffuse(float3 P, float falloff, float3 color, float rangeSqr, float3 LDir,
-	float angle_falloff_cos, float3 pos3D, float3 N, float lightOcclusion, float3 lightConeAxis, float lightConeCos)
+	float angle_falloff_cos, float3 pos3D, float3 N, float3 Ng, float lightOcclusion, float3 lightConeAxis, float lightConeCos)
 {
 	// P is the original point, pos3D has z inverted:
 	// pos3D = (P.xy, -P.z)
@@ -820,8 +853,8 @@ float3 DynamicLightDiffuse(float3 P, float falloff, float3 color, float rangeSqr
 			const float angle = max(dot(L, LDir), 0.0);
 			angle_attenuation = smoothstep(angle_falloff_cos, 1.0, angle);
 		}
-		// compute the diffuse contribution
-		const float diff_val = max(dot(N, L), 0.0);
+		// compute the diffuse contribution (Ng: the geometric normal, see NormalMappedNdotL())
+		const float diff_val = max(NormalMappedNdotL(N, Ng, L), 0.0);
 		// GTAO occlusion: 1 inside the visibility cone, fading to 0 past its edge
 		const float coneVisibility = smoothstep(lightConeCos - LIGHT_CONE_SOFTNESS, lightConeCos, dot(lightConeAxis, L));
 		const float occlusion = lerp(1.0, coneVisibility, lightOcclusion);
@@ -834,7 +867,7 @@ float3 DynamicLightDiffuse(float3 P, float falloff, float3 color, float rangeSqr
 // lights listed in this pixel's cluster (LightClustersDefs.h: any number of lights in the scene,
 // at most MAX_LIGHTS_PER_CLUSTER here; screenPx is the full-resolution pixel, viewId its eye);
 // otherwise the MAX_CB_POINT_LIGHTS nearest ones in the shading system's constant buffer.
-float3 ComputeDynamicLights(float3 pos3D, float3 N, float lightOcclusion, float3 lightConeAxis,
+float3 ComputeDynamicLights(float3 pos3D, float3 N, float3 Ng, float lightOcclusion, float3 lightConeAxis,
 	float lightConeCos, float2 screenPx, uint viewId)
 {
 	float3 laser_light_sum = 0.0;
@@ -851,7 +884,7 @@ float3 ComputeDynamicLights(float3 pos3D, float3 N, float lightOcclusion, float3
 		{
 			const DynamicLight l = LoadDynamicLight(clusterLights, lightClusters.Load(base + 1 + n));
 			laser_light_sum += DynamicLightDiffuse(l.posFalloff.xyz, l.posFalloff.w, l.colorRangeSqr.rgb,
-				l.colorRangeSqr.w, l.dirConeCos.xyz, l.dirConeCos.w, pos3D, N, lightOcclusion, lightConeAxis, lightConeCos);
+				l.colorRangeSqr.w, l.dirConeCos.xyz, l.dirConeCos.w, pos3D, N, Ng, lightOcclusion, lightConeAxis, lightConeCos);
 		}
 	}
 	else
@@ -859,7 +892,7 @@ float3 ComputeDynamicLights(float3 pos3D, float3 N, float lightOcclusion, float3
 		[loop]
 		for (uint i = 0; i < num_lasers; i++)
 			laser_light_sum += DynamicLightDiffuse(LightPoint[i].xyz, LightPoint[i].w, LightPointColor[i].rgb,
-				LightPointColor[i].w, LightPointDirection[i].xyz, LightPointDirection[i].w, pos3D, N, lightOcclusion,
+				LightPointColor[i].w, LightPointDirection[i].xyz, LightPointDirection[i].w, pos3D, N, Ng, lightOcclusion,
 				lightConeAxis, lightConeCos);
 	}
 	return laser_light_sum;
@@ -1033,7 +1066,7 @@ float4 main(PixelShaderInput input) : SV_TARGET0
 	}
 
 	float3 radiance = lerp(direct, color, shadeless);
-	radiance += laser_light_intensity * ComputeDynamicLights(pos3D, N, 0.0, float3(0, 0, 1), 0.0,
+	radiance += laser_light_intensity * ComputeDynamicLights(pos3D, N, N, 0.0, float3(0, 0, 1), 0.0,
 		input.uv * float2(fullWidth, fullHeight), DYNAMIC_LIGHTS_VIEW_ID);
 	return float4(radiance * blendAlpha * (1.0 - emitter) + emitted, blendAlpha);
 }
@@ -1273,6 +1306,8 @@ PixelShaderOutput main(PixelShaderInput input)
 	const float3 albedo = albedo_floor + (1.0 - albedo_floor) * color;
 
 	float3 N = normalize(Normal.xyz);
+	// The normal before normal mapping, N where there's none (pbr_geometric_normals)
+	const float3 Ng = LoadGeomNormal(input, N);
 
 	// The sun's shadows (ray-traced and shadow-mapped), see ComputeSunShadowFactor()
 	float total_shadow_factor = ComputeSunShadowFactor(input, P, N);
@@ -1398,7 +1433,8 @@ PixelShaderOutput main(PixelShaderInput input)
 		float3 diffuseBRDF, specularBRDF;
 		EvaluateDirectBRDF(N_PBR, V_PBR, L, albedo, metallicity, F0, roughness, diffuseBRDF, specularBRDF);
 		// See the light convention in PBRShadingV2.h: the irradiance is PI * lightColor * dotNL
-		const float3 irradiance = PI * lightColor * saturate(dot(N_PBR, L));
+		// N.L, limited by the geometric normal (NormalMappedNdotL()), in N_PBR's space (XY negated)
+		const float3 irradiance = PI * lightColor * saturate(NormalMappedNdotL(N_PBR, float3(-Ng.xy, Ng.z), L));
 		const float3 diffuse  = diffuseBRDF  * irradiance * shadow_factor;
 		const float3 specular = specularBRDF * irradiance * (is_shadow_caster > 0.5 ? spec_shadow_factor : 1.0);
 
@@ -1509,7 +1545,7 @@ PixelShaderOutput main(PixelShaderInput input)
 	// The bent normal is Z+ away from the camera; N and L below are Z+ towards it
 	const float3 lightConeAxis = normalize(float3(gtao.x, gtao.y, -gtao.z));
 	const float lightConeCos = sqrt(saturate(1.0 - ao));
-	const float3 laser_light_sum = ComputeDynamicLights(pos3D, N, lightOcclusion, lightConeAxis, lightConeCos,
+	const float3 laser_light_sum = ComputeDynamicLights(pos3D, N, Ng, lightOcclusion, lightConeAxis, lightConeCos,
 		input.pos.xy, DYNAMIC_LIGHTS_VIEW_ID);
 	tmp_color += laser_light_intensity * laser_light_sum;
 

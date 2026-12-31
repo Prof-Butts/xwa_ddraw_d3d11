@@ -6731,6 +6731,10 @@ HRESULT Direct3DDevice::BeginScene()
 		float blankMaterial[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 		float shadelessMaterial[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
 		context->ClearRenderTargetView(resources->_renderTargetViewNormBuf, zero /* infinity */);
+		// The geometric normals (pbr_geometric_normals, new PBR shading only): made or released
+		// here when the setting changes, and cleared to "not written" (GeomNormal.h)
+		if (resources->UpdateGeomNormalBuffers(g_bPBRGeometricNormals && g_SSAO_Type == SSO_PBR && g_bPBRShadingV2))
+			context->ClearRenderTargetView(resources->_geomNormRTV, zero);
 		// Populate the SSAOMask and SSMask buffers with default materials
 		context->ClearRenderTargetView(resources->_renderTargetViewSSAOMask, blankMaterial);
 		context->ClearRenderTargetView(resources->_renderTargetViewSSMask, shadelessMaterial);

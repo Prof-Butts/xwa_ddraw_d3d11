@@ -82,6 +82,8 @@ cbuffer ConstantBuffer : register(b4)
 	float4 cluster_scene_rect; // The light clusters' scene: xy its top-left, zw its size (pixels; LightClustersDefs.h)
 	// 1424 bytes
 	float clustered_lights;    // 1: the dynamic lights come from the light clusters (t26, t27), not LightPoint* (pbr_clustered_lights)
-	float3 clustered_unused;
+	float geom_normals;        // 1: the geometric normals are bound (t28 in the lighting pass, GeomNormal.h; pbr_geometric_normals)
+	float geom_normal_terminator; // pbr_normal_map_terminator: see NormalMappedNdotL() (PBRAddV2Common.h)
+	float geom_normal_unused;
 	// 1440 bytes
 };

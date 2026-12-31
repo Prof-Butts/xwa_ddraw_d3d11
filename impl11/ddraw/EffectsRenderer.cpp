@@ -7083,6 +7083,24 @@ out:
 	return bSkip;
 }
 
+/// <summary>
+/// The geometric normals' render target (SV_TARGET7, GeomNormal.h) for this draw: only for the
+/// pixel shaders that write it (the ships', the greebles' and the animations'), and only while the
+/// buffer exists (pbr_geometric_normals). A target that the shader doesn't write isn't bound,
+/// so nothing undefined is written to it: those pixels keep what was there.
+/// </summary>
+ID3D11RenderTargetView* EffectsRenderer::GeomNormalRTV()
+{
+	auto& resources = _deviceResources;
+	if (resources->_geomNormRTV == nullptr)
+		return nullptr;
+	ID3D11PixelShader* ps = resources->GetCurrentPixelShader();
+	if (ps != nullptr && (ps == _pixelShader.Get() || ps == resources->_pixelShaderGreeble.Get() ||
+		ps == resources->_pixelShaderAnim.Get()))
+		return resources->_geomNormRTV.Get();
+	return nullptr;
+}
+
 void EffectsRenderer::RenderScene(bool bBindTranspLyr1)
 {
 	if (_deviceResources->_displayWidth == 0 || _deviceResources->_displayHeight == 0)
@@ -7154,7 +7172,7 @@ void EffectsRenderer::RenderScene(bool bBindTranspLyr1)
 	// This method isn't called to draw the hyperstreaks or the hypertunnel. A different
 	// (unknown, maybe RenderMain?) path is taken instead.
 
-	ID3D11RenderTargetView *rtvs[7] = {
+	ID3D11RenderTargetView *rtvs[8] = {
 		SelectOffscreenBuffer(), // Select the main RTV
 
 		_deviceResources->_renderTargetViewBloomMask.Get(),
@@ -7166,8 +7184,9 @@ void EffectsRenderer::RenderScene(bool bBindTranspLyr1)
 		_bIsBlastMark ? NULL : _deviceResources->_renderTargetViewSSAOMask.Get(),
 		_bIsBlastMark ? NULL : _deviceResources->_renderTargetViewSSMask.Get(),
 		bBindTranspLyr1 ? resources->_transp1RTV.Get() : NULL,
+		GeomNormalRTV(), // The geometric normals (pbr_geometric_normals)
 	};
-	context->OMSetRenderTargets(7, rtvs, _deviceResources->_depthStencilViewL.Get());
+	context->OMSetRenderTargets(8, rtvs, _deviceResources->_depthStencilViewL.Get());
 
 	// DEBUG: Skip draw calls if we're debugging the process
 	/*

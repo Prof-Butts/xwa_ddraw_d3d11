@@ -133,6 +133,9 @@ public:
 	void InitVertexShader(ID3D11VertexShader* vertexShader);
 	void InitPixelShader(ID3D11PixelShader* pixelShader);
 	ID3D11PixelShader *GetCurrentPixelShader();
+	bool UpdateGeomNormalBuffers(bool enabled);
+	void ReleaseGeomNormalBuffers();
+	void ResolveGeomNormals();
 	void InitGeometryShader(ID3D11GeometryShader* geometryShader);
 	void InitTopology(D3D_PRIMITIVE_TOPOLOGY topology);
 	void InitRasterizerState(ID3D11RasterizerState* state);
@@ -317,6 +320,12 @@ public:
 	ComPtr<ID3D11Texture2D> _normBufMSAA_R;
 	ComPtr<ID3D11Texture2D> _normBuf;		 // No MSAA so that it can be both bound to RTV and SRV
 	ComPtr<ID3D11Texture2D> _normBufR;		 // No MSAA
+	// The geometric normals (pbr_geometric_normals, GeomNormal.h): R8G8_UNORM, with _normBuf's
+	// layout. UpdateGeomNormalBuffers() creates them only while they're used.
+	ComPtr<ID3D11Texture2D> _geomNormBuf;
+	ComPtr<ID3D11Texture2D> _geomNormBufMSAA;
+	ComPtr<ID3D11RenderTargetView> _geomNormRTV;
+	ComPtr<ID3D11ShaderResourceView> _geomNormSRV;
 	ComPtr<ID3D11Texture2D> _ssaoMaskMSAA;
 	ComPtr<ID3D11Texture2D> _ssaoMaskMSAA_R;
 	ComPtr<ID3D11Texture2D> _ssaoMask;		 // No MSAA

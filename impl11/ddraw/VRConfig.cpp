@@ -219,6 +219,8 @@ float g_fPBRExposure = 1.5f;
 float g_fPBRMinAlbedo = 0.04f;
 bool g_bPBRApplyXWABrightness = true;
 int g_iXWABrightnessLevel = 0;
+bool g_bPBRGeometricNormals = true;
+float g_fPBRNormalMapTerminator = 0.15f;
 Vector3 g_PBRAmbientColor = Vector3(1.0f, 1.0f, 1.0f);
 // Tints the XWA lights (the suns) in the new PBR shading. See SetLights().
 Vector3 g_PBRLightsColor = Vector3(1.0f, 1.0f, 1.0f);
@@ -2367,6 +2369,8 @@ bool LoadSSAOParams() {
 	g_fPBRExposure = 1.5f;
 	g_fPBRMinAlbedo = 0.04f;
 	g_bPBRApplyXWABrightness = true;
+	g_bPBRGeometricNormals = true;
+	g_fPBRNormalMapTerminator = 0.15f;
 	g_PBRAmbientColor = Vector3(1.0f, 1.0f, 1.0f);
 	g_PBRLightsColor = Vector3(1.0f, 1.0f, 1.0f);
 	g_bGTAOEnabled = true;
@@ -2586,6 +2590,13 @@ bool LoadSSAOParams() {
 			}
 			else if (_stricmp(param, "pbr_apply_xwa_brightness") == 0) {
 				g_bPBRApplyXWABrightness = (bool)fValue;
+			}
+			else if (_stricmp(param, "pbr_geometric_normals") == 0) {
+				g_bPBRGeometricNormals = (bool)fValue;
+			}
+			else if (_stricmp(param, "pbr_normal_map_terminator") == 0) {
+				// (0, 1]: above 1, it would dim the surfaces without normal maps too
+				g_fPBRNormalMapTerminator = min(1.0f, max(0.01f, fValue));
 			}
 			else if (_stricmp(param, "pbr_ambient_color") == 0) {
 				float x, y, z;

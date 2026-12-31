@@ -122,6 +122,11 @@ extern bool g_bPBRApplyXWABrightness;
 // XWA's brightness option when the mission's textures were loaded: 0 (the lowest) to 7.
 // With pbr_apply_xwa_brightness = 0 it raises the PBR exposure instead, see GetPBRExposure().
 extern int g_iXWABrightnessLevel;
+// pbr_geometric_normals: the G-buffer keeps the normals before normal mapping (GeomNormal.h), so
+// normal maps can't light surfaces whose geometry faces away from a light. pbr_normal_map_terminator:
+// how gradually the bumps fade in near the terminator (NormalMappedNdotL(), PBRAddV2Common.h).
+extern bool g_bPBRGeometricNormals;
+extern float g_fPBRNormalMapTerminator;
 extern Vector3 g_PBRAmbientColor, g_PBRLightsColor;
 // GTAO (ambient occlusion with bent normals) in the PBR shading (pbr_gtao_*). Ctrl+Alt+J
 // toggles g_bGTAOEnabled.

@@ -214,7 +214,7 @@ void SteamVRRenderer::RenderScene(bool bBindTranspLyr1)
 	// Render the left image
 	// ****************************************************************************
 	{
-		ID3D11RenderTargetView *rtvs[7] = {
+		ID3D11RenderTargetView *rtvs[8] = {
 			SelectOffscreenBuffer(),
 			resources->_renderTargetViewBloomMask.Get(),
 			resources->_renderTargetViewDepthBuf.Get(), 
@@ -225,8 +225,9 @@ void SteamVRRenderer::RenderScene(bool bBindTranspLyr1)
 			_bIsBlastMark ? NULL : resources->_renderTargetViewSSAOMask.Get(),
 			_bIsBlastMark ? NULL : resources->_renderTargetViewSSMask.Get(),
 			bBindTranspLyr1 ? resources->_transp1RTV.Get() : NULL,
+			GeomNormalRTV(), // The geometric normals (pbr_geometric_normals)
 		};
-		context->OMSetRenderTargets(7, rtvs, resources->_depthStencilViewL.Get());
+		context->OMSetRenderTargets(8, rtvs, resources->_depthStencilViewL.Get());
 
 		// Set the left projection matrix		
 		g_VSMatrixCB.projEye[0] = g_FullProjMatrixLeft;

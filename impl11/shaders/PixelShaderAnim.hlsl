@@ -12,6 +12,7 @@
 #include "shading_system.h"
 #include "PixelShaderTextureCommon.h"
 #include "NormalMapping.h"
+#include "GeomNormal.h"
 
 Texture2D    texture0 : register(t0);
 Texture2D    texture1 : register(t1); // If present, this is the light texture
@@ -42,6 +43,7 @@ struct PixelShaderOutput
 	float4 normal   : SV_TARGET3;
 	float4 ssaoMask : SV_TARGET4;
 	float4 ssMask   : SV_TARGET5;
+	float4 geomNormal : SV_TARGET7; // The normal before normal mapping (GeomNormal.h), alpha like normal's
 };
 
 PixelShaderOutput main(PixelShaderInput input)
@@ -149,6 +151,7 @@ PixelShaderOutput main(PixelShaderInput input)
 
 	float3 N = normalize(input.normal.xyz);
 	N.yz = -N.yz; // Invert the Y axis, originally Y+ is down
+	output.geomNormal = float4(GeomNormalEncode(N), 0, 1);
 
 	if (bDoNormalMapping) {
 		float3 normalMapColor = normalMap.Sample(sampler0, input_tex).rgb;
@@ -226,5 +229,6 @@ PixelShaderOutput main(PixelShaderInput input)
 		output.ssMask.ba = texelColor.a;
 	}
 
+	output.geomNormal.a = output.normal.a;
 	return output;
 }

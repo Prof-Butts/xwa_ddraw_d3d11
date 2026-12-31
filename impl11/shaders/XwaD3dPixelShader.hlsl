@@ -4,6 +4,7 @@
 #include "shading_system.h"
 #include "PixelShaderTextureCommon.h"
 #include "NormalMapping.h"
+#include "GeomNormal.h"
 
 Texture2D texture0 : register(t0); // This is the regular color texture
 Texture2D texture1 : register(t1); // If present, this is the light texture
@@ -29,6 +30,7 @@ struct PixelShaderOutput
 	float4 ssaoMask   : SV_TARGET4;
 	float4 ssMask     : SV_TARGET5;
 	float4 transp1Lyr : SV_TARGET6;
+	float4 geomNormal : SV_TARGET7; // The normal before normal mapping (GeomNormal.h), alpha like normal's
 };
 
 PixelShaderOutput main(PixelShaderInput input)
@@ -57,6 +59,7 @@ PixelShaderOutput main(PixelShaderInput input)
 	output.pos3D = float4(P, SSAOAlpha);
 	output.ssMask = 0;
 	output.transp1Lyr = 0;
+	output.geomNormal = 0;
 
 	float glossiness = 0;
 	float specInt    = 0;
@@ -93,6 +96,7 @@ PixelShaderOutput main(PixelShaderInput input)
 
 	float3 N = normalize(input.normal.xyz);
 	N.yz = -N.yz; // Invert the Y axis, originally Y+ is down
+	output.geomNormal = float4(GeomNormalEncode(N), 0, 1);
 
 	if (bDoNormalMapping)
 	{
@@ -139,6 +143,7 @@ PixelShaderOutput main(PixelShaderInput input)
 		float3 color = HSVtoRGB(HSV);
 		output.color = float4(color, alpha);
 		output.bloom = float4(fBloomStrength * color, alpha);
+		output.geomNormal.a = output.normal.a;
 		return output;
 	}
 
@@ -188,6 +193,7 @@ PixelShaderOutput main(PixelShaderInput input)
 
 		if (bInHyperspace && output.bloom.a < 0.5)
 			discard;
+		output.geomNormal.a = output.normal.a;
 		return output;
 	}
 
@@ -228,5 +234,6 @@ PixelShaderOutput main(PixelShaderInput input)
 		output.transp1Lyr = lerp(output.color, 0, glassThreshold);
 	}
 
+	output.geomNormal.a = output.normal.a;
 	return output;
 }

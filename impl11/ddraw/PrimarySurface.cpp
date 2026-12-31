@@ -3458,6 +3458,10 @@ void SetLights(DeviceResources *resources, float fSSDOEnabled) {
 	g_ShadingSys_PSBuffer.gtao_scale = g_bGTAOHalfRes ? 2.0f : 1.0f;
 	g_ShadingSys_PSBuffer.gtao_coarse_enabled = (g_ShadingSys_PSBuffer.gtao_enabled > 0.5f && g_bGTAOCoarse) ? 1.0f : 0.0f;
 	g_ShadingSys_PSBuffer.gtao_debug = (float)g_iGTAODebug;
+	// The geometric normals (pbr_geometric_normals): the lighting pass binds them to t28 and the RT
+	// shadow mask to t2 when this is set. Direct3DDevice::BeginScene() makes the buffer.
+	g_ShadingSys_PSBuffer.geom_normals = (bPBRShadingV2 && resources->_geomNormSRV != nullptr) ? 1.0f : 0.0f;
+	g_ShadingSys_PSBuffer.geom_normal_terminator = g_fPBRNormalMapTerminator;
 	// TEMPORARY (Ctrl+Alt+T): the RT shadow mask's heat map (non-VR only)
 	g_ShadingSys_PSBuffer.rt_debug = (g_iRTDiagMode == 2 && !g_bUseSteamVR && g_bRTEnabled) ? 1.0f : 0.0f;
 	g_ShadingSys_PSBuffer.gtao_multibounce = g_bGTAOMultiBounce ? g_fGTAOMultiBounce : 0.0f;
@@ -5331,6 +5335,10 @@ void PrimarySurface::DeferredPass()
 			(bGI && (g_iPBRGIDebug == 7 || g_iPBRGIDebug == 8 || g_iPBRGIDebug == 9)) ?
 				GITemporalLastSRV(resources, GI_TEMPORAL_BOUNCE) : NULL };
 		context->PSSetShaderResources(25, 1, temporalSRV);
+		// The geometric normals (t28, pbr_geometric_normals)
+		ID3D11ShaderResourceView* geomNormalSRV[1] = {
+			g_ShadingSys_PSBuffer.geom_normals > 0.5f ? resources->_geomNormSRV.Get() : NULL };
+		context->PSSetShaderResources(28, 1, geomNormalSRV);
 
 		if (g_bRTEnabled)
 		{
@@ -5370,6 +5378,7 @@ void PrimarySurface::DeferredPass()
 	context->PSSetShaderResources(8, 4, srvs);
 	context->PSSetShaderResources(12, 2, srvs);
 	context->PSSetShaderResources(24, 1, srvs);
+	context->PSSetShaderResources(28, 1, srvs); // The geometric normals
 
 	if (bGPUTimer)
 	{
@@ -13589,6 +13598,7 @@ void PrimarySurface::RenderRTShadowMask()
 	if (resources->_useMultisampling) {
 		context->ResolveSubresource(resources->_normBuf, 0, resources->_normBufMSAA, 0, AO_DEPTH_BUFFER_FORMAT);
 	}
+	resources->ResolveGeomNormals();
 	// The depth buffer is normally resolved already: during Execute() when the HUD starts, or
 	// in Present() right before the background, and nothing writes it after that. Resolving it
 	// again here cost a full-screen copy: the RT shadow mask went from 1.20 to 1.07 ms without
@@ -13606,11 +13616,13 @@ void PrimarySurface::RenderRTShadowMask()
 	}
 
 	// Set the SRVs:
-	ID3D11ShaderResourceView* srvs[2] = {
+	ID3D11ShaderResourceView* srvs[3] = {
 		resources->_normBufSRV.Get(),
 		resources->_depthBufSRV.Get(),
+		// The geometric normals (RTShadowMaskPSCommon.h)
+		g_ShadingSys_PSBuffer.geom_normals > 0.5f ? resources->_geomNormSRV.Get() : NULL,
 	};
-	context->PSSetShaderResources(0, 2, srvs);
+	context->PSSetShaderResources(0, 3, srvs);
 
 	// Set the BVH SRVs:
 	ID3D11ShaderResourceView* srvs2[] = {
@@ -14538,6 +14550,7 @@ HRESULT PrimarySurface::Flip(
 					context->ResolveSubresource(resources->_normBuf, 0, resources->_normBufMSAA, 0, AO_DEPTH_BUFFER_FORMAT);
 					context->ResolveSubresource(resources->_ssaoMask, 0, resources->_ssaoMaskMSAA, 0, AO_MASK_FORMAT);
 					context->ResolveSubresource(resources->_ssMask, 0, resources->_ssMaskMSAA, 0, AO_MASK_FORMAT);
+					resources->ResolveGeomNormals(); // Both eyes
 					if (g_bUseSteamVR) {
 						context->ResolveSubresource(resources->_normBuf, D3D11CalcSubresource(0, 1, 1),
 							resources->_normBufMSAA, D3D11CalcSubresource(0, 1, 1), AO_DEPTH_BUFFER_FORMAT);

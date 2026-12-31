@@ -1,6 +1,7 @@
 #include "RTCommon.h"
 #include "../shading_system.h"
 #include "../shadow_mapping_common.h"
+#include "../GeomNormal.h"
 
 #ifdef INSTANCED_RENDERING
 // The (Smooth) Normals buffer
@@ -9,6 +10,9 @@ SamplerState sampler0    : register(s0);
 
 // The position/depth buffer
 Texture2DArray texPos : register(t1);
+
+// The geometric normals: the normals before normal mapping (GeomNormal.h, pbr_geometric_normals)
+Texture2DArray texGeomNormal : register(t2);
 #else
 // The (Smooth) Normals buffer
 Texture2D texNormal   : register(t0);
@@ -16,6 +20,9 @@ SamplerState sampler0 : register(s0);
 
 // The position/depth buffer
 Texture2D texPos : register(t1);
+
+// The geometric normals: the normals before normal mapping (GeomNormal.h, pbr_geometric_normals)
+Texture2D texGeomNormal : register(t2);
 #endif
 
 struct PixelShaderInput
@@ -54,7 +61,22 @@ PixelShaderOutput main(PixelShaderInput input)
 	const float3 P      = texPos.Load(int3(fullPx, 0)).xyz;
 	const float4 Normal = texNormal.Load(int3(fullPx, 0));
 #endif
-	const float3 N      = Normal.xyz;
+	// The normal buffer has the normal-mapped normals. The rays need the geometry's: whether the
+	// surface faces the light, and the offset of their origin (a bumped normal can push it
+	// sideways into the geometry next to it). N when there's no geometric normal
+	// (pbr_geometric_normals = 0, or a surface whose shader doesn't write it).
+	float3 N = Normal.xyz;
+	if (geom_normals > 0.5)
+	{
+#ifdef INSTANCED_RENDERING
+		const float2 geomEnc = texGeomNormal.Load(int4(fullPx, input.viewId, 0)).xy;
+#else
+		const float2 geomEnc = texGeomNormal.Load(int3(fullPx, 0)).xy;
+#endif
+		float3 Ng;
+		if (GeomNormalDecode(geomEnc, Ng))
+			N = Ng;
+	}
 
 	float rt_shadow_factor = 1.0f;
 	// The mask's y is the depth of the pixel the shadow was traced from: the soft-shadow

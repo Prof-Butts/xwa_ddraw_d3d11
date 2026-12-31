@@ -6,6 +6,7 @@
 #include "shading_system.h"
 #include "PixelShaderTextureCommon.h"
 #include "NormalMapping.h"
+#include "GeomNormal.h"
 
 Texture2D	 texture0 : register(t0);
 Texture2D	 texture1 : register(t1); // If present, this is the light texture
@@ -59,6 +60,7 @@ struct PixelShaderOutput
 	float4 normal   : SV_TARGET3;
 	float4 ssaoMask : SV_TARGET4;
 	float4 ssMask   : SV_TARGET5;
+	float4 geomNormal : SV_TARGET7; // The normal before normal mapping (GeomNormal.h)
 };
 
 inline float4 overlay(float4 a, float4 b)
@@ -217,6 +219,7 @@ PixelShaderOutput main(PixelShaderInput input)
 
 	float3 N = normalize(input.normal.xyz);
 	N.yz = -N.yz; // Invert the Y axis, originally Y+ is down
+	output.geomNormal = float4(GeomNormalEncode(N), 0, SSAOAlpha);
 
 	const float3x3 TBN = cotangent_frame(N, P, input.tex);
 

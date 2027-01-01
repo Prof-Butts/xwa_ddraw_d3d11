@@ -3194,7 +3194,10 @@ HRESULT D3dOptCreateTextureColorLight(XwaD3DInfo* d3dInfo, OptNode* textureNode,
 	// towards white). The new PBR shading has its own exposure, so with
 	// pbr_apply_xwa_brightness = 0 the textures keep their own colors: level 4 uses palette 8
 	// (the 8-bit textures' colors) and level 8 leaves the 32-bit ones as they are.
-	const bool bXWABrightness = g_bPBRApplyXWABrightness || !(g_SSAO_Type == SSO_PBR && g_bPBRShadingV2);
+	// The Tech Room keeps XWA's brightness: it has its own shading (XwaD3DTechRoomPixelShader,
+	// TechRoomAmbient), made for the textures it gives, and pbr_exposure doesn't reach it.
+	const bool bXWABrightness = g_bPBRApplyXWABrightness || !(g_SSAO_Type == SSO_PBR && g_bPBRShadingV2) ||
+		InTechGlobe();
 	const int paletteLevel = bXWABrightness ? brightnessLevel : 4;
 	if (!bXWABrightness)
 		brightnessLevel = 8;
